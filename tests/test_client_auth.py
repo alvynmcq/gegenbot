@@ -376,3 +376,56 @@ def test_generated_pairing_secret_survives_dashboard_restart(tmp_path):
     response = create_app().test_client().post("/api/auth/sync", json={"access_token": "new"},
                                              headers={"X-Gegenbot-Sync-Secret": secret})
     assert response.status_code == 200
+
+
+def test_ensure_authenticated_adopts_access_token_synced_by_another_process(tmp_path):
+    """A dashboard re-sync writes auth_state.json; a running daemon must use it without a restart."""
+    state_file = tmp_path / "auth_state.json"
+    auth = FPLAuth(token="stale_token", refresh_token="dead_refresh", token_expiry=time.time() - 60,
+                   state_file=state_file)
+    client = FPLClient(auth=auth)
+    state_file.write_text(json.dumps({
+        "access_token": "synced_token",
+        "refresh_token": "synced_refresh",
+        "token_expiry": time.time() + 3600,
+    }))
+
+    with patch("src.api.client.requests.post") as mock_post:
+        assert client.ensure_authenticated() is True
+        mock_post.assert_not_called()  # no refresh needed, so the dead refresh token is never tried
+    assert auth.access_token == "synced_token"
+    assert auth.refresh_token == "synced_refresh"
+
+
+def test_reload_access_token_ignores_expired_or_older_tokens(tmp_path):
+    state_file = tmp_path / "auth_state.json"
+    auth = FPLAuth(token="current", token_expiry=time.time() + 3000, state_file=state_file)
+
+    state_file.write_text(json.dumps({"access_token": "expired", "token_expiry": time.time() - 1}))
+    assert auth.reload_access_token() is False
+    state_file.write_text(json.dumps({"access_token": "older", "token_expiry": time.time() + 100}))
+    assert auth.reload_access_token() is False
+    assert auth.access_token == "current"
+
+
+@pytest.mark.parametrize("body", [b"", b"   ", b"<html>ok</html>"])
+def test_write_with_empty_or_non_json_body_is_not_a_failure(tmp_path, body):
+    """FPL can commit a transfer and answer with an empty body; execution confirms via the live team."""
+    auth = FPLAuth(token="valid", token_expiry=time.time() + 3600, state_file=tmp_path / "auth_state.json")
+    client = FPLClient(auth=auth)
+    resp = requests.Response()
+    resp.status_code = 200
+    resp._content = body
+    with patch.object(client.session, "request", return_value=resp):
+        assert client.post_transfers({"transfers": []}) == {}
+
+
+def test_read_with_non_json_body_still_fails(tmp_path):
+    auth = FPLAuth(token="valid", token_expiry=time.time() + 3600, state_file=tmp_path / "auth_state.json")
+    client = FPLClient(auth=auth)
+    resp = requests.Response()
+    resp.status_code = 200
+    resp._content = b"<html>maintenance</html>"
+    with patch.object(client.session, "request", return_value=resp), patch("src.api.client.time.sleep"):
+        with pytest.raises(FPLClientError):
+            client._request("GET", "bootstrap-static/")

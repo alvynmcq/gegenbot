@@ -168,6 +168,33 @@ class FPLAuth:
             logger.info("Picked up a newer FPL refresh token from disk.")
             self.refresh_token = newest
 
+    def reload_access_token(self) -> bool:
+        """Adopt an unexpired access token from auth_state.json if it outlives the in-memory one.
+
+        Returns True when a newer token was picked up.
+        """
+        if not self.state_file.exists():
+            return False
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.warning(f"Failed to read access token from {self.state_file}: {e}")
+            return False
+        token = (data.get("access_token") or data.get("token") or "").strip()
+        if not token or token == (self.access_token or ""):
+            return False
+        expiry = data.get("token_expiry") or _parse_jwt_exp(token)
+        if not expiry or expiry <= time.time():
+            return False
+        if self.access_token and self.token_expiry and expiry <= self.token_expiry:
+            return False
+        logger.info("Picked up a newer FPL access token from disk.")
+        self.access_token = token
+        self.token_expiry = expiry
+        if data.get("refresh_token"):
+            self.refresh_token = _newest_refresh_token(data["refresh_token"], self.refresh_token)
+        return True
+
     def save_state(self) -> bool:
         """Persist active token state to auth_state.json atomically."""
         try:

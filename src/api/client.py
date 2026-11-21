@@ -129,6 +129,9 @@ class FPLClient:
         Verify that client has an active, valid access token.
         If token is missing, expired, or within 5 minutes of expiring, automatically refresh it.
         """
+        # Adopt a fresher access token another process saved (e.g. a dashboard re-sync)
+        if self.auth.reload_access_token():
+            self._sync_session_cookies()
         now = time.time()
         # Refresh if no access token or token expires in less than 5 minutes (300 seconds)
         if not self.auth.access_token or (self.auth.token_expiry and (self.auth.token_expiry - now) < 300):
@@ -218,6 +221,13 @@ class FPLClient:
                     raise FPLClientError(f"Client error ({response.status_code}) for {url}")
 
                 response.raise_for_status()
+                if not read_only:
+                    # FPL often answers a committed write with an empty or non-JSON body.
+                    # Callers confirm writes by reading the live team, so don't treat that as a failure.
+                    try:
+                        return response.json() if response.content.strip() else {}
+                    except ValueError:
+                        return {}
                 return response.json()
 
             except FPLClientError:
