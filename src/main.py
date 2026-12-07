@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from dotenv import load_dotenv
 
 from src.agent.director import AIDirector, DecisionOutput, director_mode, limit_to_vetoes
+from src.engine import sampling
 from src.engine.horizon import add_horizon_candidate
 from src.api.auth import FPLAuth
 from src.api.client import FPLClient
@@ -855,6 +856,7 @@ def run_pipeline(
                 rival=head_to_head["rival"] if head_to_head else None,
                 rival_gap=head_to_head["gap"] if head_to_head else None,
                 weeks_remaining=head_to_head["weeks_remaining"] if head_to_head else None,
+                fixtures=fixtures if schedule_complete else None,
             )
         rival_eo = eo_weights
         optimizer.variance_weight = 0.0
@@ -892,6 +894,8 @@ def run_pipeline(
             planner.annotate(result, live_chip_inventory, enable_auto_chips and not forced_chip,
                              forced_chip=forced_chip, veto=veto)
         restrict_forced_rebuild(result)
+        if not forced_chip:
+            sampling.apply(planner, result)
         return result, planner
 
     opt_result, planner = optimize_strategy()
@@ -1065,7 +1069,9 @@ def run_pipeline(
                        if planner is not None and opt_result.chip_evaluation else None)
         if opportunity is not None:
             evaluation.opportunity = opportunity
-        active_chip = lineup_chip if evaluation.threshold_met or forced_chip == lineup_chip else None
+        # The season chip plan replaces the fixed threshold when it placed this chip now.
+        planned = bool((opportunity or {}).get("planned"))
+        active_chip = lineup_chip if evaluation.threshold_met or planned or forced_chip == lineup_chip else None
         if active_chip and planner is not None and not forced_chip:
             ordinary = max(c.strategic_value_score for c in opt_result.candidates if not c.active_chip)
             chosen.net_xp = evaluation.projected_xp

@@ -188,7 +188,17 @@ double move or buying a player a week before a good run.
 Automatic chip proposals compare playing now with the strongest eligible use of
 the same chip in the forecast horizon. The comparison carries Wildcard changes
 forward and restores the original squad after a Free Hit. It keeps the existing
-activation opt-in and does not value chip opportunities beyond the forecast horizon.
+activation opt-in. With `CHIP_PLAN=true` (default) the season chip plan decides
+instead of the thresholds, valuing every week up to each chip's expiry (see
+Season simulator).
+
+With `SAMPLED_PROJECTIONS` above 0, the shortlist is then re-scored across that
+many sampled versions of the forecasts (`src/engine/sampling.py`). Each scenario
+scales players' forecasts by errors shared by their club, lasting for the player,
+and varying week to week (`SAMPLE_SIGMA`, mean one). The rolling planner re-plans
+the following weeks in each scenario, and the solver picks the best average
+(`SAMPLE_CHOICE=mean`) or the option best most often (`vote`). Off until the
+simulator shows a gain.
 
 ### Historical replay and Director evaluation
 
@@ -450,6 +460,8 @@ compare settings with each other, not with real managers.
 python -m src.simulate run --season 2025-26 --set FPL_MAX_HIT_POINTS=4   # one configuration
 python -m src.simulate grid --workers 3          # each standard alternative vs live defaults, 2024-25 and 2025-26
 python -m src.simulate grid --grid chips --workers 3   # chip thresholds, results in logs/simulations/chips/
+python -m src.simulate grid --grid chipplan --workers 3   # season chip plan variants
+python -m src.simulate grid --grid sampling --workers 3   # sampled projections vs the single forecast
 ```
 
 Results go to `logs/simulations/` (one JSON per season and configuration, plus
@@ -484,8 +496,31 @@ Free Hit 14, Bench Boost 16 and Triple Captain 11.5:
 The live rules play 2 of 5 chips in 2024-25 and 1 of 8 in 2025-26: thresholds
 on absolute gain leave most chips to expire. Lower thresholds help, but each
 gain comes from one season and one or two chips, so it is not evidence for a
-specific number. Planning chips jointly across the season, so an unused chip
-is spent before its half ends, is the next step.
+specific number.
+
+**Season chip plan** (`src/engine/chipplan.py`, `CHIP_PLAN=true`). Each week every
+available chip is placed in its best week up to its expiry, one chip per week, and
+a chip is played only when the plan puts it in the current week. The current week
+and the rest of the horizon use the rolling planner's gains. Later weeks use
+fixture-count estimates: a player's points per fixture times his club's fixtures
+that week, so doubles lift Bench Boost and Triple Captain and blanks lift Free Hit.
+The Wildcard, and the Free Hit in ordinary weeks, keep a standing value
+(`WILDCARD_MIN_XP_GAIN`, `FREE_HIT_MIN_XP_GAIN`). Bench Boost and Triple Captain
+estimates are raised by the expected best of the weeks left (`CHIP_PLAN_SPREAD`),
+and every later estimate is discounted (`CHIP_PLAN_DISCOUNT`). As a window closes
+the value of waiting falls, so chips are spent rather than lost.
+
+| Chip rule (2024-25 + 2025-26) | Points | vs thresholds | Chips played |
+|---|---|---|---|
+| Thresholds only (`CHIP_PLAN=false`) | 4405 | — | 2 of 5, 1 of 8 |
+| Plan, discount 0.7 (live) | 4541 | +136 | 4 of 5, 8 of 8 |
+| Plan, spread 0 | 4450 | +45 | 5, 8 |
+| Plan, discount 0.85 | 4449 | +44 | 4, 8 |
+| Plan, discount 1.0 or spread 0.5 | 4440 | +35 | 5, 8 |
+
+Every variant beats the thresholds; 0.7 is the only one ahead in both seasons
+(+31, +105). It was picked from five, and part of its gain is a GW3 Bench Boost
+on the simulator's fresh squad, so read +136 as an upper estimate.
 
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:

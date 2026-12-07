@@ -185,6 +185,7 @@ class CandidateSquad(BaseModel):
     strategic_value_score: float = 0.0
     rolling_plan: Optional[Dict[str, Any]] = None
     horizon_plan: Optional[Dict[str, Any]] = None  # multi-week MILP plan (src/engine/horizon.py)
+    robust_value: Optional[float] = None  # score across sampled projections (src/engine/sampling.py)
     total_cost_m: float
     bank_remaining_m: float
     active_chip: Optional[str] = None  # e.g. "wildcard", "freehit", "bboost", "3xc"
@@ -224,8 +225,12 @@ class OptimizationResult(BaseModel):
 
 def optimizer_choice_index(result: OptimizationResult) -> int:
     """Select the deterministic optimizer-only policy on an ordered candidate set."""
+    sampled = all(getattr(c, "robust_value", None) is not None for c in result.candidates)
+
     def score(index):
         candidate = result.candidates[index]
+        if sampled:
+            return candidate.robust_value
         if candidate.rolling_plan is not None or candidate.strategic_value_score != 0:
             return candidate.strategic_value_score
         return candidate.net_xp

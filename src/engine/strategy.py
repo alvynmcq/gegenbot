@@ -1,10 +1,12 @@
 """Bounded rolling transfer search and chip counterfactuals."""
 import os
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass, replace
 from math import sqrt
 
 from src.chips import available_chips
+from src.engine import chipplan
 from src.engine.rivalry import relative_sd, risk_price
 
 RISK_WEIGHTS = {"DEFEND": 0.45, "NEUTRAL": 0.22, "CHASE": 0.10}
@@ -38,8 +40,9 @@ class RollingPlanner:
 
     def __init__(self, optimizer, gameweek, weeks, squad, bank, free, selling_prices=None,
                  max_hit_points=0, risk_mode="NEUTRAL", transfers_made=0, transfer_limit=None,
-                 rival=None, rival_gap=None, weeks_remaining=None):
+                 rival=None, rival_gap=None, weeks_remaining=None, fixtures=None):
         self.players = optimizer.player_map
+        self.fixtures = fixtures  # the season's schedule, for the season-long chip plan
         self.gameweek = gameweek
         self.weeks = tuple(weeks)
         self.weights = dict(zip(self.weeks, optimizer.decay_weights))
@@ -54,17 +57,7 @@ class RollingPlanner:
         self.buy = {pid: round(row["cost_m"] * 10) for pid, row in self.players.items()}
         self.sell = {pid: round(price * 10) for pid, price in (selling_prices or {}).items()}
         self.lineup_cache = {}
-        self.pools = {}
-        for week in self.weeks[1:]:
-            later = [w for w in self.weeks if w >= week]
-            self.pools[week] = {}
-            for position in (1, 2, 3, 4):
-                ids = [pid for pid, row in self.players.items() if row["element_type"] == position]
-                best = sorted(ids, key=lambda pid: (-sum(self.weights[w] * self._points(pid, w)
-                                                         for w in later), self.buy[pid], pid))
-                cheap = sorted(ids, key=lambda pid: (self.buy[pid], -self._points(pid, week), pid))
-                immediate = sorted(ids, key=lambda pid: (-self._points(pid, week), self.buy[pid], pid))
-                self.pools[week][position] = tuple(dict.fromkeys(best[:5] + cheap[:3] + immediate[:4]))
+        self._build_pools()
 
         # Head-to-head mode: risk is the spread of (my points - target rival's points),
         # priced from the gap and the weeks left instead of a fixed mode weight.
@@ -78,6 +71,27 @@ class RollingPlanner:
             self.risk_price = round(risk_price(rival_gap, weeks_remaining, self.base_sd), 4)
             self.risk_weight = -self.risk_price
             self.lineup_cache = {}
+
+    def with_players(self, players):
+        """The same planner on other forecasts (one sampled scenario); risk prices stay."""
+        other = copy(self)
+        other.players = players
+        other.lineup_cache = {}
+        other._build_pools()
+        return other
+
+    def _build_pools(self):
+        self.pools = {}
+        for week in self.weeks[1:]:
+            later = [w for w in self.weeks if w >= week]
+            self.pools[week] = {}
+            for position in (1, 2, 3, 4):
+                ids = [pid for pid, row in self.players.items() if row["element_type"] == position]
+                best = sorted(ids, key=lambda pid: (-sum(self.weights[w] * self._points(pid, w)
+                                                         for w in later), self.buy[pid], pid))
+                cheap = sorted(ids, key=lambda pid: (self.buy[pid], -self._points(pid, week), pid))
+                immediate = sorted(ids, key=lambda pid: (-self._points(pid, week), self.buy[pid], pid))
+                self.pools[week][position] = tuple(dict.fromkeys(best[:5] + cheap[:3] + immediate[:4]))
 
     @property
     def variance_weight(self):
@@ -282,15 +296,30 @@ class RollingPlanner:
             state = best
         return state
 
+    def expiry(self, chip, inventory):
+        """Last gameweek of the available instance of ``chip`` open now (0 if none)."""
+        return max((c.get("stop_event", 38) for c in inventory
+                    if c.get("name") == chip and c.get("status_for_entry") == "available"
+                    and not c.get("played_by_entry")
+                    and c.get("start_event", 1) <= self.gameweek <= c.get("stop_event", 38)), default=0)
+
     def wait_value(self, baseline, chip, inventory, target_gameweeks=()):
         """Best within-window improvement from using the same available chip later."""
-        if not isinstance(inventory, list):
+        gains = self.later_gains(baseline, chip, inventory, target_gameweeks)
+        if gains is None:
             return None, None
-        expiry = max((c.get("stop_event", 38) for c in inventory
-                      if c.get("name") == chip and c.get("status_for_entry") == "available"
-                      and not c.get("played_by_entry")
-                      and c.get("start_event", 1) <= self.gameweek <= c.get("stop_event", 38)), default=0)
         best, target = 0.0, None
+        for week, gain in gains.items():
+            if gain > best:
+                best, target = gain, week
+        return round(best, 2), target
+
+    def later_gains(self, baseline, chip, inventory, target_gameweeks=()):
+        """``{week: gain}`` from using the chip in each later week of the horizon."""
+        if not isinstance(inventory, list):
+            return None
+        expiry = self.expiry(chip, inventory)
+        gains = {}
         for index, step in enumerate(baseline[1:], start=1):
             week = step.gameweek
             if (week > expiry or chip not in available_chips(week, inventory)
@@ -309,10 +338,8 @@ class RollingPlanner:
                 risk = self._risk(week, step.starters, step.captain,
                                   step.bench if chip == "bboost" else (), triple=chip == "3xc")
                 path = baseline[:index] + (replace(step, mean=step.mean + bonus, deviation=risk),) + baseline[index + 1:]
-            gain = self._rank(path) - self._rank(baseline)
-            if gain > best:
-                best, target = gain, week
-        return round(best, 2), target
+            gains[week] = round(self._rank(path) - self._rank(baseline), 2)
+        return gains
 
     def summary(self, path):
         return {
@@ -354,6 +381,7 @@ class RollingPlanner:
         if chip_result is None:
             return
         qualified = []
+        season = {}  # chip: (gain now, {later horizon week: gain}, playable now)
         for chip, evaluation in chip_result.evaluations.items():
             candidate = evaluation.squad_candidate
             if candidate is None:
@@ -374,8 +402,11 @@ class RollingPlanner:
                 evaluation.threshold_met = allowed and now >= evaluation.threshold
                 evaluation.reason = (f"Rolling Wildcard gain {now:+.2f} vs {evaluation.threshold:.2f} threshold."
                                      if allowed else "Outside the configured Wildcard target weeks.")
+            gains = self.later_gains(baseline, chip, inventory, evaluation.target_gameweeks)
             later, week = self.wait_value(baseline, chip, inventory, evaluation.target_gameweeks)
             margin = round(now - later, 2) if later is not None else None
+            season[chip] = (now, gains, eligible_now and (
+                not evaluation.target_gameweeks or self.gameweek in evaluation.target_gameweeks))
             evaluation.opportunity = {
                 "play_now_gain": now,
                 "best_later_gain": later,
@@ -391,17 +422,74 @@ class RollingPlanner:
                 chosen.name = f"Forced {evaluation.display_name}"
                 result.candidates = [chosen]
 
+        plan = self.season_plan(season, inventory, chip_result)
+        if plan is not None:
+            qualified = [(margin, chip, candidate) for margin, chip, candidate in self._chip_options(
+                chip_result) if plan.get(chip) == self.gameweek]
         if qualified:
             _, chip, candidate = max(qualified, key=lambda item: item[:2])
             chip_result.recommended_chip = chip
-            chip_result.recommendation_reason = "Playing now beats the best eligible later use in the forecast horizon."
+            chip_result.recommendation_reason = (
+                chip_result.evaluations[chip].reason if plan is not None
+                else "Playing now beats the best eligible later use in the forecast horizon.")
             if offer_chips:
                 chosen = candidate.model_copy(deep=True)
                 chosen.name = f"Option {len(candidates) + 1}: {chip_result.evaluations[chip].display_name}"
                 result.candidates.append(chosen)
         else:
             chip_result.recommended_chip = None
-            chip_result.recommendation_reason = "No automatic chip clears both its threshold and the value of waiting."
+            chip_result.recommendation_reason = (
+                "The season chip plan saves every chip for a later week." if plan is not None
+                else "No automatic chip clears both its threshold and the value of waiting.")
+
+    def _chip_options(self, chip_result):
+        for chip, evaluation in chip_result.evaluations.items():
+            opportunity = evaluation.opportunity or {}
+            if evaluation.squad_candidate is not None and opportunity.get("eligible_now"):
+                yield opportunity.get("play_now_gain") or 0.0, chip, evaluation.squad_candidate
+
+    def season_plan(self, season, inventory, chip_result):
+        """Place every available chip in its best week up to its expiry (src.engine.chipplan).
+
+        Returns ``{chip: planned week or None}``, or None when the plan cannot be made
+        (no schedule or inventory): then the thresholds and the horizon comparison decide.
+        Sets each evaluation's ``threshold_met`` and reason from the plan.
+        """
+        if not season or self.fixtures is None or not isinstance(inventory, list) or not chipplan.enabled():
+            return None
+        expiry = {chip: self.expiry(chip, inventory) for chip in season}
+        expiry = {chip: stop for chip, stop in expiry.items() if stop}
+        if not expiry:
+            return None
+        squad = self.initial.squad
+        later = chipplan.later_estimates(self.players, squad, self.fixtures, list(self.weeks), expiry)
+        gains = {}
+        for chip, stop in expiry.items():
+            now, horizon, playable = season[chip]
+            target = chip_result.evaluations[chip].target_gameweeks
+            by_week = {week: gain for week, gain in later.get(chip, {}).items() if not target or week in target}
+            by_week.update(horizon or {})
+            if playable:
+                by_week[self.gameweek] = now
+            gains[chip] = by_week
+        plan = chipplan.schedule(gains)
+        for chip, evaluation in chip_result.evaluations.items():
+            week = plan.get(chip)
+            now_gain = gains.get(chip, {}).get(self.gameweek)
+            evaluation.threshold_met = week == self.gameweek
+            if evaluation.opportunity is not None:
+                evaluation.opportunity["planned_gameweek"] = week
+                evaluation.opportunity["planned"] = week == self.gameweek
+                evaluation.opportunity["season_gains"] = {w: g for w, g in sorted(gains.get(chip, {}).items())}
+            if week == self.gameweek:
+                evaluation.reason = (f"Season chip plan: GW{week} is this chip's best week to "
+                                     f"GW{expiry[chip]} (gain {now_gain:+.2f}).")
+            elif week is not None:
+                evaluation.reason = (f"Season chip plan: saved for GW{week} "
+                                     f"(about {gains[chip][week]:+.2f}; now {now_gain or 0:+.2f}).")
+            else:
+                evaluation.reason = "Season chip plan: no week before expiry gains anything."
+        return plan
 
     def record(self, candidate, path=None, opportunity_cost=0.0):
         path = path if path is not None else self.plan(candidate)

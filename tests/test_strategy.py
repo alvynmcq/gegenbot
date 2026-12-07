@@ -108,3 +108,52 @@ def test_automatic_chip_is_held_when_waiting_has_more_value():
     assert result.chip_evaluation.recommended_chip is None
     assert evaluation.opportunity["best_later_gameweek"] == 11
     assert evaluation.opportunity["play_now_edge"] < 0
+
+
+def _season(weeks, doubles=None):
+    """Every club plays once a week; ``doubles`` = {week: [club, ...]} play twice."""
+    fixtures = [{"event": week, "team_h": home, "team_a": home + 1, "finished": False}
+                for week in weeks for home in range(1, 19, 2)]
+    for week, clubs in (doubles or {}).items():
+        fixtures += [{"event": week, "team_h": club, "team_a": 99, "finished": False} for club in clubs]
+    return fixtures
+
+
+def _triple_captain_result(threshold_met):
+    ordinary = candidate()
+    ordinary.transfers = []
+    triple = candidate(chip="3xc")
+    triple.transfers = []
+    triple.net_xp += 2
+    evaluation = SimpleNamespace(squad_candidate=triple, threshold_met=threshold_met, target_gameweeks=[],
+                                 display_name="Triple Captain", reason="")
+    return ordinary, evaluation, SimpleNamespace(candidates=[ordinary], chip_evaluation=SimpleNamespace(
+        evaluations={"3xc": evaluation}, recommended_chip=None, recommendation_reason=None))
+
+
+def test_season_plan_saves_a_chip_for_a_double_beyond_the_horizon():
+    planner = make_planner(fixtures=_season(range(10, 21), {20: [9]}))
+    planner.players[9]["xp_by_gameweek"] = {11: 10.0, 12: 10.0}  # a premium whose club doubles in GW20
+    ordinary, evaluation, result = _triple_captain_result(threshold_met=True)
+    inventory = [{"name": "3xc", "status_for_entry": "available", "start_event": 1, "stop_event": 20}]
+    planner.annotate(result, inventory, offer_chips=True)
+    assert result.chip_evaluation.recommended_chip is None
+    assert evaluation.opportunity["planned_gameweek"] == 20
+    assert evaluation.opportunity["season_gains"][20] > evaluation.opportunity["season_gains"][11]
+
+
+def test_season_plan_spends_a_chip_before_it_expires_whatever_the_threshold():
+    planner = make_planner(fixtures=_season(range(10, 21)))
+    ordinary, evaluation, result = _triple_captain_result(threshold_met=False)
+    inventory = [{"name": "3xc", "status_for_entry": "available", "start_event": 1, "stop_event": 10}]
+    planner.annotate(result, inventory, offer_chips=False)
+    assert result.chip_evaluation.recommended_chip == "3xc"
+    assert evaluation.threshold_met and evaluation.opportunity["planned"]
+
+
+def test_without_a_schedule_the_thresholds_still_decide():
+    planner = make_planner()
+    _, evaluation, result = _triple_captain_result(threshold_met=False)
+    inventory = [{"name": "3xc", "status_for_entry": "available", "start_event": 1, "stop_event": 10}]
+    planner.annotate(result, inventory, offer_chips=True)
+    assert result.chip_evaluation.recommended_chip is None and "planned" not in evaluation.opportunity

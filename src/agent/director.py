@@ -273,6 +273,7 @@ class AIDirector:
                 "net_xp": cand.net_xp,
                 "multi_gw_xp": cand.multi_gw_xp,
                 "strategic_value_score": cand.strategic_value_score,
+                "robust_value": cand.robust_value,
                 "rolling_plan": cand.rolling_plan,
                 "bank_remaining_m": cand.bank_remaining_m,
                 "xp_data_flags": xp_flags if xp_flags else [],
@@ -356,7 +357,9 @@ class AIDirector:
                 "If risk_mode is CHASE: actively consider high-EV Moneyball differentials (marked [MONEYBALL BUY] with high xGI and low EO%) to close point deficits against mini-league leaders. "
                 "If risk_mode is NEUTRAL: balance xP optimisation with risk management. "
                 "When rolling_plan is present, use strategic_value_score to compare discounted net points, "
-                "downside, and any chip opportunity cost. Future transfers are provisional. "
+                "downside, and any chip opportunity cost. When robust_value is present it is the same "
+                "score averaged over sampled forecast errors; prefer it, as the solver does. "
+                "Future transfers are provisional. "
                 "Only the first gameweek of the selected option is being decided now. "
                 "CRITICAL GAME THEORY (EO SHIELDING & CAPTAINCY): "
                 "- A vice-captain does NOT shield you from rival Effective Ownership (EO) if your captain plays. "

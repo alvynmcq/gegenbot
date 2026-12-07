@@ -207,7 +207,9 @@ def _lineup_chip(optimizer, result, chosen, planner, recommended, gw):
     else:
         evaluation = optimizer.evaluate_triple_captain(
             baseline, min_captain_xp=float(os.getenv("TRIPLE_CAPTAIN_MIN_XP", "11.5")), current_gw=gw)
-    active = lineup_chip if evaluation.threshold_met else None
+    planned = planner is not None and bool(
+        (result.chip_evaluation.evaluations[lineup_chip].opportunity or {}).get("planned"))
+    active = lineup_chip if evaluation.threshold_met or planned else None
     if active and planner is not None:
         ordinary = max(c.strategic_value_score for c in result.candidates if not c.active_chip)
         chosen.net_xp = evaluation.projected_xp
@@ -225,6 +227,7 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventor
     from src.chips import available_chips
     from src.engine.horizon import add_horizon_candidate
     from src.engine.optimizer import FPLOptimizer, optimizer_choice_index
+    from src.engine import sampling
     from src.engine.strategy import RollingPlanner
 
     optimizer = FPLOptimizer(players)
@@ -237,7 +240,7 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventor
     planner = None
     if len(weeks) > 1:
         planner = RollingPlanner(optimizer, gw, weeks, squad, bank, free, selling_prices=selling,
-                                 max_hit_points=hit_cap)
+                                 max_hit_points=hit_cap, fixtures=fixtures)
     chips_on = os.getenv("ENABLE_AUTO_CHIPS", "false").lower() in ("true", "1", "yes")
     eligible = available_chips(gw, list(inventory)) if chips_on else []
     result = optimizer.optimize(current_squad_ids=squad, bank_m=bank, free_transfers=free,
@@ -253,6 +256,7 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventor
             logger.warning("GW%s multi-week plan failed (%s)", gw, exc)
     if planner is not None:
         planner.annotate(result, list(inventory), bool(eligible))
+        sampling.apply(planner, result)
     # The live executor refuses anything above the hit cap.
     result.candidates = [c for c in result.candidates if c.hit_cost <= hit_cap] or result.candidates[:1]
     chosen = result.candidates[optimizer_choice_index(result)].model_copy(deep=True)
@@ -358,13 +362,31 @@ CHIP_GRID = {
     "triple captain 9": {"TRIPLE_CAPTAIN_MIN_XP": "9"},
     "triple captain 14": {"TRIPLE_CAPTAIN_MIN_XP": "14"},
 }
-GRIDS = {"settings": GRID, "chips": CHIP_GRID}
+# Season-long chip plan (src.engine.chipplan) against the thresholds it replaces.
+PLAN_GRID = {
+    "thresholds only": {"CHIP_PLAN": "false"},
+    "chip plan": {},
+    "plan discount 0.7": {"CHIP_PLAN_DISCOUNT": "0.7"},
+    "plan discount 1.0": {"CHIP_PLAN_DISCOUNT": "1.0"},
+    "plan spread 0": {"CHIP_PLAN_SPREAD": "0"},
+    "plan spread 0.5": {"CHIP_PLAN_SPREAD": "0.5"},
+}
+# Sampled projections (src.engine.sampling) against the single forecast.
+SAMPLE_GRID = {
+    "single forecast": {},
+    "sampled 20 sigma 0.2": {"SAMPLED_PROJECTIONS": "20"},
+    "sampled 20 sigma 0.35": {"SAMPLED_PROJECTIONS": "20", "SAMPLE_SIGMA": "0.35"},
+    "sampled 20 vote": {"SAMPLED_PROJECTIONS": "20", "SAMPLE_CHOICE": "vote"},
+}
+GRIDS = {"settings": GRID, "chips": CHIP_GRID, "chipplan": PLAN_GRID, "sampling": SAMPLE_GRID}
 # Live solver settings that are not in the environment of a fresh process.
 LIVE_ENV = {"DECAY_FACTOR": "0.85", "HORIZON_LENGTH": "3", "BENCH_WEIGHT_FACTOR": "0.10",
             "HIT_MIN_NET_XP_GAIN": "5.0", "ROLLING_BONUS_XP": "1.5", "FPL_MAX_HIT_POINTS": "0",
             "MULTI_PERIOD_PLAN": "true", "MULTI_PERIOD_TIME_LIMIT": "30",
             "ENABLE_AUTO_CHIPS": "true", "WILDCARD_MIN_XP_GAIN": "18.0", "FREE_HIT_MIN_XP_GAIN": "14.0",
             "BENCH_BOOST_MIN_BENCH_XP": "16.0", "TRIPLE_CAPTAIN_MIN_XP": "11.5",
+            "CHIP_PLAN": "true", "CHIP_PLAN_DISCOUNT": "0.7", "CHIP_PLAN_SPREAD": "0.25",
+            "SAMPLED_PROJECTIONS": "0", "SAMPLE_SIGMA": "0.2", "SAMPLE_CHOICE": "mean",
             "TARGET_WILDCARD_GW": "", "TARGET_FREE_HIT_GW": "", "TARGET_BENCH_BOOST_GW": "",
             "TARGET_TRIPLE_CAPTAIN_GW": ""}
 
