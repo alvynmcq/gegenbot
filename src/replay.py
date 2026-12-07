@@ -483,7 +483,7 @@ def _transfer_summary(rows):
 
 TOP_PLAYERS = 20
 CHALLENGER_SOURCES = ("points_model", "learned")
-SELECT_GAMEWEEKS = 6
+SELECT_GAMEWEEKS = 4
 
 
 def _top_mean(rows, column):

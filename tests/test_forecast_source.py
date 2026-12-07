@@ -3,7 +3,7 @@ import json
 from unittest.mock import patch
 
 from src.engine.metrics import calculate_player_metrics
-from src.replay import choose_next_gw_source, read_next_gw_source, refresh_report
+from src.replay import SELECT_GAMEWEEKS, choose_next_gw_source, read_next_gw_source, refresh_report
 
 
 def _metrics(**kwargs):
@@ -33,20 +33,24 @@ def _week(gw, rmse, official, top=6.0, official_top=6.0):
             "official_rmse": official, "top": top, "official_top": official_top}
 
 
-def test_ep_next_until_a_forecast_wins_six_live_weeks_on_error_and_top_players():
-    five = [_week(gw, 2.0, 2.2, top=7.0) for gw in range(10, 15)]
-    choice = choose_next_gw_source({"learned": five})
-    assert choice["source"] == "ep_next" and "5 of 6" in choice["verdicts"]["learned"]
-    six = five + [_week(15, 2.0, 2.2, top=7.0)]
-    assert choose_next_gw_source({"learned": six})["source"] == "learned"
+def test_ep_next_until_a_forecast_wins_the_window_on_error_and_top_players():
+    n = SELECT_GAMEWEEKS
+    short = [_week(gw, 2.0, 2.2, top=7.0) for gw in range(10, 10 + n - 1)]
+    choice = choose_next_gw_source({"learned": short})
+    assert choice["source"] == "ep_next" and f"{n - 1} of {n}" in choice["verdicts"]["learned"]
+    full = short + [_week(10 + n - 1, 2.0, 2.2, top=7.0)]
+    assert choose_next_gw_source({"learned": full})["source"] == "learned"
     # Lower error but weaker top players: not enough.
-    shrunk = [_week(gw, 2.0, 2.2, top=5.0) for gw in range(10, 16)]
+    shrunk = [_week(gw, 2.0, 2.2, top=5.0) for gw in range(10, 10 + n)]
     assert choose_next_gw_source({"learned": shrunk})["source"] == "ep_next"
-    # Only the latest six count; both qualify, the larger top-player gain wins.
-    model = [_week(gw, 2.1, 2.2, top=6.5) for gw in range(10, 16)]
-    old_losses = [_week(gw, 3.0, 2.2) for gw in range(4, 10)]
-    choice = choose_next_gw_source({"learned": old_losses + six, "points_model": model})
+    # Only the latest window counts; both qualify, the larger top-player gain wins.
+    model = [_week(gw, 2.1, 2.2, top=6.5) for gw in range(10, 10 + n)]
+    old_losses = [_week(gw, 3.0, 2.2) for gw in range(10 - n, 10)]
+    choice = choose_next_gw_source({"learned": old_losses + full, "points_model": model})
     assert choice["source"] == "learned" and "beats" in choice["verdicts"]["points_model"]
+    # A forecast that starts losing is dropped again.
+    slipping = model + [_week(gw, 2.4, 2.2) for gw in range(10 + n, 10 + 2 * n)]
+    assert choose_next_gw_source({"points_model": slipping})["source"] == "ep_next"
 
 
 def _snapshot(gw, learned, official):

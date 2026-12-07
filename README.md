@@ -342,7 +342,7 @@ missing or fails, the pipeline logs a warning and carries on without it.
 
 With `FORECAST_NEXT_GW_SOURCE=auto` (the default) the replay report picks it
 (`next_gw_source`). It stays on `ep_next` until the points model or the learned
-model has beaten `ep_next` over the latest 6 scored live gameweeks on **both**:
+model has beaten `ep_next` over the latest 4 scored live gameweeks on **both**:
 - lower RMSE on the same players, and
 - at least as many actual points from its top 20 players (`top_gap` >= 0).
 
