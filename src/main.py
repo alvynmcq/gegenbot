@@ -843,6 +843,16 @@ def run_pipeline(
             candidate.active_chip = forced_chip
             result.candidates = [candidate]
 
+    # Predicted blanks and doubles for the chip plan, when a fitted model exists.
+    fixture_risk = None
+    if os.getenv("FIXTURE_RISK", "true").lower() in ("true", "1", "yes"):
+        from src.engine.fixture_risk import load_model
+
+        risk_model = load_model(Path(os.getenv("STATE_DIR", "data")))
+        if risk_model is not None:
+            fixture_risk = {"model": risk_model,
+                            "strengths": {t["id"]: t.get("strength", 3) for t in bootstrap.get("teams", [])}}
+
     def optimize_strategy(veto=()):
         planner = None
         if len(planning_weeks) > 1:
@@ -857,6 +867,7 @@ def run_pipeline(
                 rival_gap=head_to_head["gap"] if head_to_head else None,
                 weeks_remaining=head_to_head["weeks_remaining"] if head_to_head else None,
                 fixtures=fixtures if schedule_complete else None,
+                fixture_risk=fixture_risk,
             )
         rival_eo = eo_weights
         optimizer.variance_weight = 0.0

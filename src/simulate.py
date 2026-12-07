@@ -125,6 +125,24 @@ class SeasonData:
         self.deadlines = (fixtures.assign(kickoff=kickoff).groupby("event")["kickoff"].min()
                           - pd.Timedelta(minutes=90))
         self.snapshots = pd.read_csv(insights / full / "playerstats.csv", low_memory=False)
+        from src.engine import fixture_risk
+
+        final = [{"id": int(f.id), "event": int(f.event), "team_h": int(f.team_h), "team_a": int(f.team_a)}
+                 for f in fixtures.itertuples()]
+        self.moved = fixture_risk.moved_matches(final)
+        self.state_dir = Path(state_dir)
+        self._risk = None
+
+    def risk(self):
+        """Blank/double risk fitted only on seasons before this one (no foresight)."""
+        if self._risk is None:
+            from src.engine import fixture_risk
+
+            earlier = sorted(p.name for p in (self.state_dir / "vaastav").iterdir()
+                             if p.is_dir() and p.name < self.season)
+            model = fixture_risk.fit_from_vaastav(self.state_dir / "vaastav", earlier)
+            self._risk = {"model": model, "strengths": {t["id"]: t["strength"] for t in self.teams}}
+        return self._risk
 
     @property
     def last_gameweek(self) -> int:
@@ -167,6 +185,10 @@ class SeasonData:
                         "team_a_difficulty": int(f["team_a_difficulty"]),
                         "team_h_score": _none(f.get("team_h_score")) if done else None,
                         "team_a_score": _none(f.get("team_a_score")) if done else None})
+        if os.getenv("SIM_SCHEDULE", "known") == "known":
+            from src.engine.fixture_risk import known_schedule
+
+            out = known_schedule(out, gw, self.moved)
         return out
 
     def outcomes(self, gw: int, ids) -> Dict[int, Dict[str, int]]:
@@ -222,7 +244,7 @@ def _lineup_chip(optimizer, result, chosen, planner, recommended, gw):
     return active
 
 
-def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventory=()):
+def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventory=(), risk=None):
     """The live decision path up to the solver's pick (see run_pipeline in src.main)."""
     from src.chips import available_chips
     from src.engine.horizon import add_horizon_candidate
@@ -240,7 +262,7 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventor
     planner = None
     if len(weeks) > 1:
         planner = RollingPlanner(optimizer, gw, weeks, squad, bank, free, selling_prices=selling,
-                                 max_hit_points=hit_cap, fixtures=fixtures)
+                                 max_hit_points=hit_cap, fixtures=fixtures, fixture_risk=risk)
     chips_on = os.getenv("ENABLE_AUTO_CHIPS", "false").lower() in ("true", "1", "yes")
     eligible = available_chips(gw, list(inventory)) if chips_on else []
     result = optimizer.optimize(current_squad_ids=squad, bank_m=bank, free_transfers=free,
@@ -294,7 +316,9 @@ def simulate(data: SeasonData, source: str = "model", start_gw: int = START_GW,
         # Players who left the game are sold at their last price.
         squad = [pid for pid in squad if pid in price] + [pid for pid in squad if pid not in price]
         selling = {pid: sell_price(bought[pid], price.get(pid, bought[pid])) / 10 for pid in squad}
-        optimizer, chosen = _decide(players, fixtures, gw, squad, bank / 10, free, selling, hit_cap, inventory)
+        risk = data.risk() if os.getenv("FIXTURE_RISK", "true").lower() in ("true", "1", "yes") else None
+        optimizer, chosen = _decide(players, fixtures, gw, squad, bank / 10, free, selling, hit_cap, inventory,
+                                    risk=risk)
         chip = chosen.active_chip
         if chip:
             play_chip(inventory, chip, gw)
@@ -378,7 +402,16 @@ SAMPLE_GRID = {
     "sampled 20 sigma 0.35": {"SAMPLED_PROJECTIONS": "20", "SAMPLE_SIGMA": "0.35"},
     "sampled 20 vote": {"SAMPLED_PROJECTIONS": "20", "SAMPLE_CHOICE": "vote"},
 }
-GRIDS = {"settings": GRID, "chips": CHIP_GRID, "chipplan": PLAN_GRID, "sampling": SAMPLE_GRID}
+# Blank/double foresight: the final schedule (perfect foresight), the list as it
+# was known at each deadline, and that list plus predicted blanks and doubles.
+FIXTURE_GRID = {
+    "final schedule": {"SIM_SCHEDULE": "final", "FIXTURE_RISK": "false"},
+    "known schedule": {"FIXTURE_RISK": "false"},
+    "known + predicted": {},
+    "known, thresholds only": {"FIXTURE_RISK": "false", "CHIP_PLAN": "false"},
+}
+GRIDS = {"settings": GRID, "chips": CHIP_GRID, "chipplan": PLAN_GRID, "sampling": SAMPLE_GRID,
+         "fixtures": FIXTURE_GRID}
 # Live solver settings that are not in the environment of a fresh process.
 LIVE_ENV = {"DECAY_FACTOR": "0.85", "HORIZON_LENGTH": "3", "BENCH_WEIGHT_FACTOR": "0.10",
             "HIT_MIN_NET_XP_GAIN": "5.0", "ROLLING_BONUS_XP": "1.5", "FPL_MAX_HIT_POINTS": "0",
@@ -387,6 +420,7 @@ LIVE_ENV = {"DECAY_FACTOR": "0.85", "HORIZON_LENGTH": "3", "BENCH_WEIGHT_FACTOR"
             "BENCH_BOOST_MIN_BENCH_XP": "16.0", "TRIPLE_CAPTAIN_MIN_XP": "11.5",
             "CHIP_PLAN": "true", "CHIP_PLAN_DISCOUNT": "0.7", "CHIP_PLAN_SPREAD": "0.25",
             "SAMPLED_PROJECTIONS": "0", "SAMPLE_SIGMA": "0.2", "SAMPLE_CHOICE": "mean",
+            "SIM_SCHEDULE": "known", "FIXTURE_RISK": "true",
             "TARGET_WILDCARD_GW": "", "TARGET_FREE_HIT_GW": "", "TARGET_BENCH_BOOST_GW": "",
             "TARGET_TRIPLE_CAPTAIN_GW": ""}
 

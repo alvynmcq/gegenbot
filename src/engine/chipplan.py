@@ -85,8 +85,9 @@ def estimated_gains(players: Mapping[int, dict], squad: Iterable[int], counts: M
     usual = sum(typical[pid] for pid in usual_xi)
     # A Free Hit team: the same quality, each player playing the most fixtures the
     # week allows (at most three players per club; doubles come from weaker clubs).
-    doubling = sum(1 for n in teams.values() if n >= 2)
-    playing = sum(1 for n in teams.values() if n >= 1)
+    # Expected counts may be fractional (src.engine.fixture_risk).
+    doubling = sum(max(0.0, min(1.0, n - 1)) for n in teams.values())
+    playing = sum(max(0.0, min(1.0, n)) for n in teams.values())
     ideal = usual * min(1.0, 3 * playing / 11) + (0.6 * usual * min(1.0, 3 * doubling / 11))
     return {
         "3xc": max(points.values(), default=0.0),
@@ -154,8 +155,13 @@ def free_hit_value() -> float:
 
 
 def later_estimates(players: Mapping[int, dict], squad: Iterable[int], fixtures: Iterable[dict],
-                    planning_weeks: List[int], expiry: Mapping[str, int]) -> Dict[str, Dict[int, float]]:
-    """Discounted gain estimates for each chip in the weeks after the planning horizon."""
+                    planning_weeks: List[int], expiry: Mapping[str, int],
+                    risk: Optional[Mapping] = None) -> Dict[str, Dict[int, float]]:
+    """Discounted gain estimates for each chip in the weeks after the planning horizon.
+
+    With ``risk`` (``{"model": RiskModel, "strengths": {club: strength}}``) later
+    weeks use expected fixtures, including blanks and doubles not yet announced.
+    """
     last = max(expiry.values(), default=0)
     later = list(range(planning_weeks[-1] + 1, last + 1))
     if not later:
@@ -163,6 +169,11 @@ def later_estimates(players: Mapping[int, dict], squad: Iterable[int], fixtures:
     fixtures = list(fixtures)
     counts = fixture_counts(fixtures, list(planning_weeks) + later)
     rates = per_fixture_rates(players, counts, planning_weeks)
+    if risk and risk.get("model") is not None:
+        from src.engine.fixture_risk import expected_counts
+
+        counts.update(expected_counts(fixtures, planning_weeks[0], later, risk.get("strengths", {}),
+                                      risk["model"]))
     squad = [pid for pid in squad if pid in players]
     factor = discount()
     scheduled = [week for week in later if counts[week]]  # skip unscheduled weeks

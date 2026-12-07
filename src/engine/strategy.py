@@ -40,9 +40,10 @@ class RollingPlanner:
 
     def __init__(self, optimizer, gameweek, weeks, squad, bank, free, selling_prices=None,
                  max_hit_points=0, risk_mode="NEUTRAL", transfers_made=0, transfer_limit=None,
-                 rival=None, rival_gap=None, weeks_remaining=None, fixtures=None):
+                 rival=None, rival_gap=None, weeks_remaining=None, fixtures=None, fixture_risk=None):
         self.players = optimizer.player_map
         self.fixtures = fixtures  # the season's schedule, for the season-long chip plan
+        self.fixture_risk = fixture_risk  # predicted blanks and doubles (src.engine.fixture_risk)
         self.gameweek = gameweek
         self.weeks = tuple(weeks)
         self.weights = dict(zip(self.weeks, optimizer.decay_weights))
@@ -462,7 +463,8 @@ class RollingPlanner:
         if not expiry:
             return None
         squad = self.initial.squad
-        later = chipplan.later_estimates(self.players, squad, self.fixtures, list(self.weeks), expiry)
+        later = chipplan.later_estimates(self.players, squad, self.fixtures, list(self.weeks), expiry,
+                                         risk=self.fixture_risk)
         gains = {}
         for chip, stop in expiry.items():
             now, horizon, playable = season[chip]
