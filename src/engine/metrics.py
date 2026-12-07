@@ -132,6 +132,7 @@ def calculate_player_metrics(
     odds_data: Optional[Dict[int, Dict[str, Any]]] = None,
     *, schedule_complete: bool = False,
     model_forecasts: Optional[Dict[int, Dict[int, float]]] = None,
+    learned_forecasts: Optional[Dict[int, float]] = None,
 ) -> pd.DataFrame:
     """
     Process raw FPL bootstrap data, fixtures, optional external FPL Review projections,
@@ -140,6 +141,8 @@ def calculate_player_metrics(
     ``model_forecasts`` (from ``src.engine.points_model``) are full-availability expected
     points per player per gameweek. When present they replace the form/PPG heuristic,
     and with ``FORECAST_NEXT_GW_SOURCE=model`` they also replace FPL's ep_next.
+    ``learned_forecasts`` (from ``src.learning``) are next-gameweek points from the
+    champion model; they replace ep_next only with ``FORECAST_NEXT_GW_SOURCE=learned``.
     """
     next_gw_source = os.getenv("FORECAST_NEXT_GW_SOURCE", "ep_next").strip().lower()
     from src.data_fetcher import map_fplreview_to_elements
@@ -320,6 +323,7 @@ def calculate_player_metrics(
         forecasts = {}
         xp_source = "fpl_heuristic"
         model_by_event = (model_forecasts or {}).get(player_id)
+        learned_xp = _number((learned_forecasts or {}).get(player_id), None)
         model_xp = None
         for offset in range(horizon):
             event = current_event + offset
@@ -344,6 +348,8 @@ def calculate_player_metrics(
                 fallback_source = "fpl_heuristic"
             published = external_by_event.get(event)
             source = source_tag
+            if offset == 0 and next_gw_source == "learned" and learned_xp is not None:
+                published, source = learned_xp, "learned_model"
             prefer_model = model_by_event is not None and next_gw_source == "model"
             if offset == 0 and published is None and not prefer_model:
                 published = fplreview_val
@@ -442,6 +448,7 @@ def calculate_player_metrics(
             "xp_3gw": xp_3gw,
             "xp_source": xp_source,
             "model_xp": model_xp,
+            "learned_xp": round(learned_xp, 2) if learned_xp is not None else None,
             "price_momentum": price_momentum,
             "rolling_xgi_90": rolling_xgi_90,
             "rolling_xgc_90": rolling_xgc_90,

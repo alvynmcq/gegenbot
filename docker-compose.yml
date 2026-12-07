@@ -14,6 +14,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./src:/app/src
+      - ./models:/app/models
+      - ./logs:/app/logs
       - ./.env:/app/.env:ro
     # Run as the host user so files written to ./data stay readable outside Docker.
     user: "1000:1000"
@@ -41,6 +43,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./src:/app/src
+      - ./models:/app/models
+      - ./logs:/app/logs
       - ./.env:/app/.env:ro
     # Run as the host user so files written to ./data stay readable outside Docker.
     user: "1000:1000"

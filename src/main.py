@@ -562,6 +562,23 @@ def run_pipeline(
             logger.warning("Points model unavailable (%s: %s). Using form/PPG heuristic.",
                            type(exc).__name__, exc)
 
+    # The learned champion's next-gameweek forecasts. Always computed when a champion
+    # exists, so replay snapshots can score it; used for picks only with
+    # FORECAST_NEXT_GW_SOURCE=learned. Any failure falls back to ep_next.
+    learned_forecasts = None
+    if season and schedule_complete:
+        try:
+            from src.learning.store import predict_next
+
+            learned_forecasts = predict_next(
+                bootstrap, fixtures, gw_id, Path(os.getenv("STATE_DIR", "data")),
+                Path(os.getenv("MODELS_DIR", "models")),
+            )
+            if learned_forecasts:
+                logger.info("Learned model forecast %d players.", len(learned_forecasts))
+        except Exception as exc:
+            logger.warning("Learned model unavailable (%s: %s). Using ep_next.", type(exc).__name__, exc)
+
     # 3. Enrich player metrics with xP, underlying stats, and market odds
     logger.info("Computing expected points (xP), underlying form, FDR weighting, and market implied odds...")
     players_df = calculate_player_metrics(
@@ -572,6 +589,7 @@ def run_pipeline(
         vaastav_stats=vaastav_stats,
         schedule_complete=schedule_complete,
         model_forecasts=model_forecasts,
+        learned_forecasts=learned_forecasts,
     )
 
     optimizer = FPLOptimizer(players_df)

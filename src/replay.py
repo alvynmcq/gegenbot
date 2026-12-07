@@ -64,6 +64,17 @@ def freeze_forecasts(players, bootstrap):
             "points_model": _number(getattr(row, "model_xp", None)),
             # Which input produced the Gegenbot number, so each source can be judged separately.
             "source": getattr(row, "xp_source", None),
+            # The learned champion model, frozen even when it is not the primary forecast.
+            "learned": _number(getattr(row, "learned_xp", None)),
+        }
+        # Pre-deadline facts the historical archives lack, kept as training features.
+        forecasts[str(row.id)]["known"] = {
+            "price": _number(getattr(row, "cost_m", None)),
+            "status": getattr(row, "status", None),
+            "chance_of_playing": _number(getattr(row, "chance_of_playing_next_round", None)),
+            "penalties_order": _number(getattr(row, "penalties_order", None)),
+            "corners_order": _number(getattr(row, "corners_order", None)),
+            "direct_freekicks_order": _number(getattr(row, "direct_freekicks_order", None)),
         }
     return forecasts
 
@@ -257,6 +268,7 @@ def score_replay(snapshots, outcomes):
     reports, seen, ai_deltas, roll_deltas, immediate_deltas = [], set(), [], [], []
     choice_deltas, override_deltas, veto_deltas, same_pick = [], [], [], []
     by_model = defaultdict(list)
+    learned_weeks = []
     for snapshot in sorted(snapshots, key=_key):
         key = _validate_snapshot(snapshot)
         if key in seen:
@@ -292,6 +304,15 @@ def score_replay(snapshots, outcomes):
                 continue
             for model, prediction in zip(FORECAST_MODELS, values):
                 forecasts[model].append((prediction, actuals[int(pid)]["points"]))
+        learned_pairs = [(_number(p.get("learned")), _number(p.get("official_ep_next")), actuals[int(pid)]["points"])
+                         for pid, p in snapshot["forecasts"].items() if int(pid) in actuals]
+        learned_pairs = [row for row in learned_pairs if None not in row]
+        if learned_pairs:
+            learned_weeks.append({
+                "gameweek": key[1], "samples": len(learned_pairs),
+                "learned_rmse": round(sqrt(mean((l - a) ** 2 for l, _, a in learned_pairs)), 3),
+                "official_rmse": round(sqrt(mean((o - a) ** 2 for _, o, a in learned_pairs)), 3),
+            })
         scores = {name: score_pick(pick, actuals) for name, pick in snapshot["policies"].items()}
         for name, pick in snapshot["policies"].items():
             projected = _number(pick.get("projected_net_xp"))
@@ -331,6 +352,7 @@ def score_replay(snapshots, outcomes):
         "forecast_metrics_common_players": {model: _metrics(rows) for model, rows in forecasts.items()},
         "forecast_coverage": dict(coverage),
         "points_model_vs_official": {model: _metrics(rows) for model, rows in head_to_head.items()},
+        "learned_vs_official": _learned_summary(learned_weeks),
         "gegenbot_forecast_by_source": {source: _metrics(rows) for source, rows in sorted(by_source.items())},
         "team_projection_by_policy": {name: _metrics(rows) for name, rows in sorted(projections.items())},
         "optimizer_vs_roll": _paired(roll_deltas),
@@ -350,6 +372,23 @@ def score_replay(snapshots, outcomes):
         "solver_settings": _solver_settings_summary(reports),
         "director_verdict": director_verdict(_paired(ai_deltas)),
         "director_models": {model: _paired(deltas) for model, deltas in sorted(by_model.items())},
+    }
+
+
+LEARNED_SWITCH_GAMEWEEKS = 6
+
+
+def _learned_summary(weeks):
+    """Learned model vs official ep_next on the same players, one row per live gameweek."""
+    wins = sum(w["learned_rmse"] < w["official_rmse"] for w in weeks)
+    samples = sum(w["samples"] for w in weeks)
+    pooled = {name: round(sqrt(sum(w[name] ** 2 * w["samples"] for w in weeks) / samples), 3) if samples else None
+              for name in ("learned_rmse", "official_rmse")}
+    return {
+        "gameweeks": len(weeks), "weeks_learned_better": wins, **pooled, "by_gameweek": weeks,
+        # Worth switching FORECAST_NEXT_GW_SOURCE only after enough live weeks of a clear win.
+        "suggest_switch": (len(weeks) >= LEARNED_SWITCH_GAMEWEEKS and pooled["learned_rmse"] < pooled["official_rmse"]
+                           and wins * 3 >= len(weeks) * 2),
     }
 
 

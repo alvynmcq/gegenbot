@@ -294,6 +294,45 @@ The AI Director sees the projected-vs-actual team score as a rolling bias and
 absolute error over the last 8 completed gameweeks (nothing until 6), not week
 by week.
 
+### Learned forecast model (champion/challenger)
+
+`src/learning/` trains a LightGBM model of next-gameweek points from
+vaastav/Fantasy-Premier-League (2023-24 onward, downloaded to `data/vaastav/`),
+this season's FPL live feeds, and facts frozen in replay snapshots before each
+deadline (`ep_next`, price, availability, set-piece orders). Features use only
+earlier gameweeks plus those pre-deadline facts; `tests/test_learning.py`
+scrambles every later row to prove nothing leaks. vaastav's `xP` column is not
+used: it tracks the week's actual points far more closely than pre-deadline
+`ep_next` does, so it was recorded after the matches
+(`LEARNING_USE_ARCHIVE_XP=true` overrides this).
+
+Each run tries a direct points model and a two-part model (minutes bucket ×
+points if playing), each in two sizes, and picks one on 6 validation weeks.
+It then fits that recipe and the champion's recipe on data before the latest 6
+finished gameweeks and scores both, plus `ep_next` and the points model, on them.
+The challenger is promoted only with at least 1% lower RMSE and wins in at least
+4 of the 6 weeks. Otherwise the champion's recipe is refitted on all data,
+including the newest weeks, and stays champion. Nothing switches within 24
+hours of a deadline. Training uses 2 threads under `nice`.
+
+Every model is saved in `models/<date>/` (LightGBM text files plus `meta.json`
+with scores, features and recipe). The current champion, past champions and the
+last 10 challengers are kept. Every decision is appended to `logs/learning.log`,
+and promotions and failures are sent to Telegram.
+
+```bash
+nice -n 19 python -m src.learning run   # cron runs this daily; trains only after a new gameweek is finalized
+python -m src.learning status
+python -m src.learning rollback         # previous champion, or none (ep_next)
+```
+
+`FORECAST_NEXT_GW_SOURCE=learned` makes the solver use the champion for the next
+gameweek. The default stays `ep_next`. The champion's forecast is always frozen
+in replay snapshots, and `report.json` compares it with `ep_next`
+(`learned_vs_official`). Once it wins over at least 6 live gameweeks, the
+learning run logs a suggestion to switch and sends it to Telegram. If the model
+is missing or fails, the pipeline logs a warning and uses `ep_next`.
+
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:
 
