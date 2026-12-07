@@ -458,6 +458,24 @@ Settings grid results on 2024-25 and 2025-26, run before chips were simulated
 | Hit cap 4 or 8 | +23 | One hit in two seasons; the solver rarely wants one |
 | Horizon 5 | +73 | +60 and +13, then −19 on 2026-27 GW3-10; noise, 3 stays |
 
+Chip grid (same two seasons, chips simulated). Live thresholds are Wildcard 18,
+Free Hit 14, Bench Boost 16 and Triple Captain 11.5:
+
+| Change from live | Points | Chips played (2024-25 / 2025-26) |
+|---|---|---|
+| Live defaults | 4405 | TC GW25, FH GW33 / FH GW33 |
+| No chips | −29 | none |
+| Wildcard gain 12 | +99 | adds WC GW31 and BB GW33 in 2024-25 only |
+| Bench Boost 12 | +32 | adds BB GW3 and GW20 in 2025-26 only |
+| Free Hit 20 / Triple Captain 14 | −9 / −20 | plays fewer chips |
+| Free Hit 10, Bench Boost 20, Triple Captain 9, Wildcard 25 | 0 | no change |
+
+The live rules play 2 of 5 chips in 2024-25 and 1 of 8 in 2025-26: thresholds
+on absolute gain leave most chips to expire. Lower thresholds help, but each
+gain comes from one season and one or two chips, so it is not evidence for a
+specific number. Planning chips jointly across the season, so an unused chip
+is spent before its half ends, is the next step.
+
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:
 
