@@ -1085,6 +1085,7 @@ def run_pipeline(
                 optimization=replay_options, decision=decision, model=director.model,
                 previous_hit=previous_hit, forced_chip=forced_chip, veto_count=len(auto_veto_ids),
                 director=director_pick, pre_veto=pre_veto_options, director_mode=mode,
+                solver_settings=optimizer.solver_settings(),
             )
         except Exception as exc:
             logger.warning("Could not freeze replay snapshot (%s)", type(exc).__name__)

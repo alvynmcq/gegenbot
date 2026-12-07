@@ -246,6 +246,10 @@ def _parse_target_gws(env_var_name: str) -> List[int]:
     return targets
 
 
+# Share of the objective given to the discounted multi-week view in transfer solves.
+MULTI_GW_WEIGHT = 0.30
+
+
 def calculate_decay_weights(horizon_length: int = 3, decay_factor: float = 0.85) -> Tuple[List[float], float]:
     """
     Calculate exponential decay weights [gamma^0, gamma^1, ..., gamma^(N-1)] and their sum.
@@ -945,6 +949,16 @@ class FPLOptimizer:
             active_chip=chip_name,
         )
 
+    def solver_settings(self) -> Dict[str, Any]:
+        """Hand-set objective weights, recorded with each replay snapshot for later review."""
+        return {
+            "bench_weight": self.bench_weight,
+            "decay_factor": self.decay_factor,
+            "horizon_length": self.horizon_length,
+            "multi_gw_weight": MULTI_GW_WEIGHT,
+            "variance_weight": self.variance_weight,
+        }
+
     def _solve_for_k_transfers(
         self,
         current_squad_ids: Set[int],
@@ -953,7 +967,7 @@ class FPLOptimizer:
         free_transfers: int = 1,
         selling_prices: Optional[Dict[int, float]] = None,
         eo_weights: Optional[Dict[int, float]] = None,
-        multi_gw_weight: float = 0.30,
+        multi_gw_weight: float = MULTI_GW_WEIGHT,
         rolling_bonus_xp: float = 1.50,
         excluded_transfers_in: Optional[List[Set[int]]] = None,
         fixed_squad: Optional[Set[int]] = None,

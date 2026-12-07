@@ -158,3 +158,20 @@ def test_daemon_alerts_when_deadline_passes_without_snapshot(tmp_path, monkeypat
     with patch("src.main.TelegramNotifier") as notifier:
         assert _alert_if_snapshot_missing(events, 14) is False
         notifier.return_value.send_message.assert_not_called()
+
+
+def test_report_groups_scored_gameweeks_by_solver_settings():
+    from src.replay import _solver_settings_summary
+
+    settings = {"bench_weight": 0.1, "decay_factor": 0.85, "horizon_length": 3,
+                "multi_gw_weight": 0.3, "variance_weight": 0.0}
+    rounds = [
+        {"gameweek": 11, "status": "scored", "solver_settings": None, "scores": {"optimizer_only": 50}},
+        {"gameweek": 12, "status": "scored", "solver_settings": settings, "scores": {"optimizer_only": 60}},
+        {"gameweek": 13, "status": "scored", "solver_settings": dict(settings), "scores": {"optimizer_only": 70}},
+        {"gameweek": 14, "status": "missing_outcome"},
+    ]
+    assert _solver_settings_summary(rounds) == [
+        {"settings": None, "gameweeks": [11], "mean_optimizer_score": 50},
+        {"settings": settings, "gameweeks": [12, 13], "mean_optimizer_score": 65},
+    ]

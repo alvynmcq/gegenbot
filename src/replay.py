@@ -84,7 +84,7 @@ def freeze_pick(candidate, previous_hit):
 def capture_snapshot(root, *, season, gameweek, deadline, players, bootstrap, optimization,
                      decision=None, model=None, previous_hit=0, forced_chip=None, veto_count=0,
                      captured_at=None, provenance="gegenbot", director=None, pre_veto=None,
-                     director_mode=None):
+                     director_mode=None, solver_settings=None):
     """Keep the first frozen decision for a season and gameweek.
 
     ``director`` is the LLM's own decision when it differs from ``decision`` (the
@@ -136,6 +136,7 @@ def capture_snapshot(root, *, season, gameweek, deadline, players, bootstrap, op
             "director_mode": director_mode,
             "forced_chip": forced_chip,
             "veto_count": veto_count,
+            "solver_settings": solver_settings,
         }
         if datetime.now(timezone.utc) >= _timestamp(deadline) and provenance == "gegenbot":
             return None
@@ -305,7 +306,8 @@ def score_replay(snapshots, outcomes):
         row = {"season": key[0], "gameweek": key[1], "status": "scored",
                "provenance": snapshot.get("provenance"), "scores": scores,
                "captured_at": snapshot["captured_at"], "deadline": outcome["deadline"],
-               "director_source": snapshot.get("director_source"), "veto_count": snapshot.get("veto_count", 0)}
+               "director_source": snapshot.get("director_source"), "veto_count": snapshot.get("veto_count", 0),
+               "solver_settings": snapshot.get("solver_settings")}
         if (ai is not None and baseline is not None and not snapshot.get("forced_chip")
                 and snapshot.get("director_source") in DIRECTOR_SOURCES):
             row["ai_delta"] = ai - baseline
@@ -343,9 +345,29 @@ def score_replay(snapshots, outcomes):
             "news_vetoes": _paired(veto_deltas),
             "same_pick_rate": round(mean(same_pick), 3) if same_pick else None,
         },
+        # Hand-set solver weights per scored gameweek, with the solver's own pick score,
+        # for reviewing later in the season. Nothing tunes them automatically.
+        "solver_settings": _solver_settings_summary(reports),
         "director_verdict": director_verdict(_paired(ai_deltas)),
         "director_models": {model: _paired(deltas) for model, deltas in sorted(by_model.items())},
     }
+
+
+def _solver_settings_summary(rounds):
+    groups = {}
+    for row in rounds:
+        if row.get("status") != "scored":
+            continue
+        settings = row.get("solver_settings")
+        key = json.dumps(settings, sort_keys=True)
+        group = groups.setdefault(key, {"settings": settings, "gameweeks": [], "optimizer_scores": []})
+        group["gameweeks"].append(row["gameweek"])
+        if row["scores"].get("optimizer_only") is not None:
+            group["optimizer_scores"].append(row["scores"]["optimizer_only"])
+    for group in groups.values():
+        scores = group.pop("optimizer_scores")
+        group["mean_optimizer_score"] = round(mean(scores), 2) if scores else None
+    return list(groups.values())
 
 
 def _same_pick(a, b):
