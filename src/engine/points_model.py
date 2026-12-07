@@ -51,6 +51,33 @@ class ModelConfig:
     home_advantage: float = 0.10     # +/- share of expected goals
 
 
+def active_config(root: Path) -> ModelConfig:
+    """The calibrated config named by ``<root>/active.json``, or the defaults.
+
+    ``src.calibrate`` writes dated config files and switches ``active.json`` between
+    them; the defaults above stay untouched so a rollback is always possible.
+    """
+    pointer = Path(root) / "active.json"
+    if not pointer.exists():
+        return ModelConfig()
+    try:
+        name = json.loads(pointer.read_text(encoding="utf-8")).get("file")
+        if not name:
+            return ModelConfig()
+        values = json.loads((Path(root) / Path(name).name).read_text(encoding="utf-8"))["config"]
+        allowed = ModelConfig.__dataclass_fields__
+        if set(values) - set(allowed):
+            raise ValueError(f"unknown settings {sorted(set(values) - set(allowed))}")
+        config = ModelConfig(**{k: float(v) for k, v in values.items()})
+        if any(not math.isfinite(v) or v < 0 for v in vars(config).values()):
+            raise ValueError("settings must be finite and non-negative")
+        return config
+    except Exception as exc:
+        logger.warning("Ignoring calibrated points-model config (%s: %s); using defaults.",
+                       type(exc).__name__, exc)
+        return ModelConfig()
+
+
 @dataclass
 class ModelState:
     target_gw: int

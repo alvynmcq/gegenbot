@@ -248,6 +248,52 @@ An optional `max_hit_points` defaults to zero. Use a separate snapshot directory
 for alternate experiments. Reconstruction runs offline and reports optimizer
 benchmarks without creating a retrospective AI decision.
 
+`report.json` also lists `solver_settings`: the bench weight, horizon discount,
+multi-week blend, horizon length and rival variance weight each scored gameweek
+was solved with, and the mean optimizer score under each. They are for review
+only; nothing tunes them.
+
+On the host, cron runs `python -m src.replay refresh data/replay` in the worker
+every hour. It only adds results once FPL marks a gameweek finished and
+data-checked. The daemon also sends a Telegram warning if a deadline passes
+without a snapshot.
+
+### Self-calibration of the points model
+
+`src/calibrate.py` tunes the points model's `ModelConfig` (minutes, rate and
+team decay half-lives, shrinkage priors, home advantage) from its own errors.
+Each finalized gameweek from GW4 on is replayed walk-forward: the model is fitted
+on earlier weeks of the same season only and scored against actual points. A
+coordinate search minimises RMSE, the right target for expected points.
+
+New settings go live only if all of these hold:
+- the current season has at least 8 evaluated gameweeks (until then it only reports);
+- they beat the active settings by at least 0.5% RMSE on the latest 4 gameweeks,
+  which are kept out of the search;
+- the next deadline is more than 24 hours away (otherwise it retries next run).
+
+Accepted settings are saved as `data/model_config/<date>.json`, including the
+settings they replace and the evidence, and switched on through
+`data/model_config/active.json`. `ModelConfig`'s defaults are never edited. Each
+change is announced on Telegram.
+
+```bash
+python -m src.calibrate run            # cron runs this daily; it skips if no new gameweek finished
+python -m src.calibrate run --report-only --force
+python -m src.calibrate status
+python -m src.calibrate rollback       # previous settings, or the defaults
+python -m src.calibrate backfill 2025-26
+```
+
+`backfill` downloads a finished season from vaastav/Fantasy-Premier-League into
+`data/backfill/<season>/` so the search has more than the current season to learn
+from. Every backfilled season is used for tuning. The held-out check always uses
+the current season.
+
+The AI Director sees the projected-vs-actual team score as a rolling bias and
+absolute error over the last 8 completed gameweeks (nothing until 6), not week
+by week.
+
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:
 

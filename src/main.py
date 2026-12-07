@@ -555,6 +555,7 @@ def run_pipeline(
             if not history.empty:
                 model_forecasts = points_model.forecast_players(
                     bootstrap, history, fixtures, gw_id, max(1, int(os.getenv("HORIZON_LENGTH", "3"))),
+                    config=points_model.active_config(Path(os.getenv("STATE_DIR", "data")) / "model_config"),
                 )
                 logger.info("Points model built from %d finalized gameweeks.", history["gw"].nunique())
         except Exception as exc:
