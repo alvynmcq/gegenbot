@@ -753,10 +753,32 @@ def run_pipeline(
         except Exception as e:
             logger.warning(f"Could not enrich competitive context with league standings: {e}")
 
-    # Head-to-head target: the leader when behind, the nearest chaser when leading.
+    # Head-to-head target. OBJECTIVE=overall_rank (default): the managers around the next
+    # overall-rank milestone (src.engine.field). OBJECTIVE=mini_league: the league leader
+    # when behind, the nearest chaser when leading.
     head_to_head: Optional[Dict[str, Any]] = None
-    if (league_analysis and league_analysis.rival_picks and team_id_str and team_id_str.isdigit()
-            and os.getenv("HEAD_TO_HEAD_RISK", "true").lower() in ("true", "1", "yes")):
+    objective = os.getenv("OBJECTIVE", "overall_rank").strip().lower()
+    head_to_head_on = os.getenv("HEAD_TO_HEAD_RISK", "true").lower() in ("true", "1", "yes")
+    latest_history = ((entry_history_data or {}).get("current") or [{}])[-1]
+    if objective == "overall_rank" and head_to_head_on and latest_history.get("overall_rank"):
+        from src.engine.field import field_rival
+
+        head_to_head = field_rival(client, float(latest_history.get("total_points", 0)),
+                                   int(latest_history["overall_rank"]), gw_id - 1, max(1, 39 - gw_id))
+        if head_to_head:
+            competitive_context["rank_target"] = {
+                "target_rank": head_to_head["target_rank"], "points_gap": head_to_head["gap"],
+                "managers_sampled": head_to_head["sampled"],
+                "weeks_remaining": head_to_head["weeks_remaining"],
+                "note": ("The objective is overall rank. Risk is measured on your score minus the "
+                         "average team near the target rank; differentials are sought when behind "
+                         "it and avoided when ahead."),
+            }
+            logger.info("Rank target: %s (%+.0f pts, %d managers sampled, %d GWs left)",
+                        head_to_head["name"], head_to_head["gap"], head_to_head["sampled"],
+                        head_to_head["weeks_remaining"])
+    if (objective != "overall_rank" and league_analysis and league_analysis.rival_picks
+            and team_id_str and team_id_str.isdigit() and head_to_head_on):
         standings = [{"entry": r.entry_id, "rank": r.rank, "total": r.total_points} for r in league_analysis.rivals]
         target = choose_target(standings, int(team_id_str))
         if target and target[0] in league_analysis.rival_picks:
