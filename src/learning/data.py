@@ -142,13 +142,22 @@ def event_live_history(bootstrap: Dict[str, Any], cache: Path) -> pd.DataFrame:
 
 
 def availability(status: Any, chance: Any) -> float:
-    """Chance of playing in percent; FPL leaves it blank when there is no news."""
+    """Chance of playing in percent; FPL leaves it blank when there is no news.
+
+    An available player is 100: FPL-Core-Insights' 2025-26 snapshots store 0 for
+    thousands of available players, where FPL itself left the field blank.
+    """
     value = pd.to_numeric(chance, errors="coerce")
+    if status == "a" and (pd.isna(value) or value == 0):
+        return 100.0
     if pd.notna(value):
         return float(value)
-    if status == "a":
-        return 100.0
     return 0.0 if status in ("i", "s", "u", "n") else float("nan")
+
+
+def price_m(cost: pd.Series) -> pd.Series:
+    """FPL-Core-Insights prices are in £m (FPL's API uses tenths); accept either."""
+    return cost / 10 if cost.median() > 20 else cost
 
 
 def download_core_insights(seasons: Iterable[str], root: Path, refresh: Iterable[str] = ()) -> None:
@@ -187,7 +196,7 @@ def core_insights_facts(root: Optional[Path], season: str) -> pd.DataFrame:
     number = lambda column: pd.to_numeric(raw[column], errors="coerce") if column in raw else float("nan")
     facts = pd.DataFrame({
         "element": raw["id"].astype(int), "gw": raw["gw"].astype(int) + 1,
-        "ep": number("ep_next"), "price": number("now_cost") / 10,
+        "ep": number("ep_next"), "price": price_m(number("now_cost")),
         "chance_of_playing": [availability(s, c) for s, c in zip(raw["status"], raw["chance_of_playing_next_round"])],
         "penalties_order": number("penalties_order"), "corners_order": number("corners_and_indirect_freekicks_order"),
         "direct_freekicks_order": number("direct_freekicks_order"),
