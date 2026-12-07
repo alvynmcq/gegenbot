@@ -385,6 +385,17 @@ one, so late news is in), download the Massive Data Planner CSV and copy it into
 scp ~/Downloads/fplreview*.csv <user>@<pi>:~/gegenbot/data/fplreview/   # from a Mac
 ```
 
+To copy exports automatically from a Mac, install a background job once. It
+watches `~/Downloads` and sends each new FPL Review CSV to the Pi, once. It asks
+for the Pi's password the first time only:
+
+```bash
+scp <user>@<pi>:gegenbot/scripts/mac/install-fplreview-autocopy.sh ~/
+bash ~/install-fplreview-autocopy.sh <user>@<pi>       # --uninstall removes it
+```
+
+It logs to `~/.gegenbot/fplreview-copy.log` and shows a notification for each file it sends.
+
 - The newest file is used if its first gameweek is the one being decided; an older
   export is stale and ignored. It must name at least 90% of FPL's players.
 - Each fresh export is frozen into the replay snapshot as `fplreview` (next week)
