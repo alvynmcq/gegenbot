@@ -94,6 +94,9 @@ def test_promotion_needs_a_clear_margin_and_most_weeks():
     assert decide(weeks([1.9] * 6), champion, False)[0] == "promote"
     assert decide(weeks([1.995] * 6), champion, False)[0] == "keep"           # under 1% better
     assert decide(weeks([1.0, 1.0, 2.1, 2.1, 2.1, 2.1]), champion, False)[0] == "keep"  # wins 2/6
+    # Lower error but a weaker top of the ranking: kept.
+    assert decide(weeks([1.9] * 6), champion, False, 4.5, 4.8)[0] == "keep"
+    assert decide(weeks([1.9] * 6), champion, False, 4.8, 4.8)[0] == "promote"
     assert pooled_rmse(weeks([3.0, 4.0])) == pytest.approx(3.5355, abs=1e-4)
 
 

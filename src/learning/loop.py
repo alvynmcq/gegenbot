@@ -48,6 +48,7 @@ VALIDATION_WEEKS = 6
 MIN_EVAL_GW = 4
 MARGIN = 0.01
 DEADLINE_BUFFER_HOURS = 24
+TOP_PLAYERS = 20
 
 Weekly = Dict[int, Tuple[float, int]]  # order key -> (sum of squared errors, rows)
 
@@ -69,7 +70,18 @@ def pooled_rmse(weekly: Weekly) -> Optional[float]:
     return round(math.sqrt(sum(s for s, _ in weekly.values()) / rows), 4) if rows else None
 
 
-def decide(challenger: Weekly, champion: Optional[Weekly], same_recipe: bool) -> Tuple[str, str]:
+def top_points(frame: pd.DataFrame, predictions: np.ndarray) -> Optional[float]:
+    """Mean actual points of the top ``TOP_PLAYERS`` by forecast, averaged over weeks."""
+    ranked = pd.DataFrame({"order": frame["order"].to_numpy(), "pred": np.asarray(predictions, dtype=float),
+                           "points": frame["points"].to_numpy()})
+    if ranked.empty:
+        return None
+    weekly = ranked.groupby("order").apply(lambda g: g.nlargest(TOP_PLAYERS, "pred")["points"].mean())
+    return round(float(weekly.mean()), 3)
+
+
+def decide(challenger: Weekly, champion: Optional[Weekly], same_recipe: bool,
+           challenger_top: Optional[float] = None, champion_top: Optional[float] = None) -> Tuple[str, str]:
     if champion is None:
         return "promote", "no champion yet"
     if same_recipe:
@@ -77,9 +89,13 @@ def decide(challenger: Weekly, champion: Optional[Weekly], same_recipe: bool) ->
     ours, theirs = pooled_rmse(challenger), pooled_rmse(champion)
     wins = sum(challenger[k][0] / challenger[k][1] < champion[k][0] / champion[k][1] for k in challenger)
     summary = f"held-out RMSE {ours} vs {theirs}, better in {wins}/{len(challenger)} weeks"
-    if ours <= theirs * (1 - MARGIN) and wins * 3 >= len(challenger) * 2:
+    if challenger_top is not None and champion_top is not None:
+        summary += f", top-{TOP_PLAYERS} points {challenger_top} vs {champion_top}"
+    # Lower error from shrinking the best players' forecasts is not an improvement.
+    top_ok = challenger_top is None or champion_top is None or challenger_top >= champion_top
+    if ours <= theirs * (1 - MARGIN) and wins * 3 >= len(challenger) * 2 and top_ok:
         return "promote", summary
-    return "keep", f"{summary}; needs {MARGIN:.0%} lower RMSE and 2/3 of weeks"
+    return "keep", f"{summary}; needs {MARGIN:.0%} lower RMSE, 2/3 of weeks and no weaker top {TOP_PLAYERS}"
 
 
 def _order(frame: pd.DataFrame) -> pd.Series:
@@ -134,13 +150,15 @@ def evaluate(frame: pd.DataFrame, champion: Optional[LearnedModel], config: pm.M
 
     # Four-way comparison on the rows where FPL's ep_next is known.
     known = test["ep_next"].notna().to_numpy()
-    common, common_scores = test.loc[known], {}
+    common, common_scores, common_top = test.loc[known], {}, {}
     if known.any():
-        common_scores = {"ep_next": pooled_rmse(weekly_errors(common, common["ep_next"].to_numpy())),
-                         "points_model": pooled_rmse(weekly_errors(common, common["pm_xp"].to_numpy())),
-                         **{name: pooled_rmse(weekly_errors(common, pred[known]))
-                            for name, pred in predictions.items()}}
-    decision, reason = decide(challenger, champion_weekly, same_recipe)
+        columns = {"ep_next": common["ep_next"].to_numpy(), "points_model": common["pm_xp"].to_numpy(),
+                   **{name: pred[known] for name, pred in predictions.items()}}
+        common_scores = {name: pooled_rmse(weekly_errors(common, values)) for name, values in columns.items()}
+        common_top = {name: top_points(common, values) for name, values in columns.items()}
+    top = {"points_model": top_points(test, test["pm_xp"].to_numpy()),
+           **{name: top_points(test, pred) for name, pred in predictions.items()}}
+    decision, reason = decide(challenger, champion_weekly, same_recipe, top["challenger"], top.get("champion"))
     return {
         "recipe": recipe, "validation_rmse": validation_rmse, "decision": decision, "reason": reason,
         "holdout_weeks": [_label(k) for k in holdout], "validation_weeks": [_label(k) for k in validation],
@@ -151,6 +169,8 @@ def evaluate(frame: pd.DataFrame, champion: Optional[LearnedModel], config: pm.M
                                                 if champion_weekly else {})}
                                  for k, (s, n) in challenger.items()},
         "holdout_rmse_where_ep_next_known": {**common_scores, "rows": int(len(common))},
+        "holdout_top_points": top,
+        "holdout_top_points_where_ep_next_known": common_top,
         "training_rows": int(len(train)),
     }
 
@@ -241,6 +261,7 @@ def run(state_dir: Path, models_dir: Path, log_path: Path, *, force: bool = Fals
             f"GW{latest} decision={result['decision']} recipe={result['recipe']} champion={result.get('champion')} "
             f"holdout_rmse challenger={result['holdout_rmse']['challenger']} champion={result['holdout_rmse']['champion']} "
             f"| where ep_next known ({scores.get('rows')} rows): {', '.join(f'{k}={v}' for k, v in scores.items() if k != 'rows')} "
+            f"| top-{TOP_PLAYERS} points {', '.join(f'{k}={v}' for k, v in result['holdout_top_points'].items())} "
             f"| xP check {info['xp_check'] or 'no overlap with snapshots yet'} | {result['reason']}"))
         if result["decision"] == "promote":
             _telegram(f"🤖 *New forecast champion* ({result['recipe']})\n\n{result['reason']}.\n"
