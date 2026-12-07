@@ -200,7 +200,7 @@ class AIDirector:
         news_intel: Optional[Union[Dict[int, PlayerNewsIntel], List[PlayerNewsIntel]]] = None,
         competitive_context: Optional[Dict[str, Any]] = None,
         chip_season_plan: Optional[Dict[str, Any]] = None,
-        recent_performance: Optional[List[Dict[str, Any]]] = None,
+        recent_performance: Optional[Dict[str, Any]] = None,
     ) -> DecisionOutput:
         """
         Send prompt to LLM containing solver candidates, mini-league threat dynamics,
@@ -362,14 +362,14 @@ class AIDirector:
                 "- A vice-captain does NOT shield you from rival Effective Ownership (EO) if your captain plays. "
                 "- When a premium asset (e.g. Haaland, Salah) has high EO (>=80%) in your mini-league, captaining against them is devastating if they haul. Do NOT override the armband to a low-EO differential in early/mid season (GW1-28) unless the premium has confirmed injury/rotation news. "
                 "- NEVER assign the captaincy to a Goalkeeper or Defender under standard conditions due to binary clean sheet risk. "
-                "RECENCY & VARIANCE DISCIPLINE: Review 'recent_performance' history. If recent gameweeks experienced heavy negative variance or missed captaincy returns, ground your decisions with extra tactical discipline: avoid panic hits or wild low-probability punts. "
+                "PROJECTION TRACK RECORD: 'recent_performance' is the rolling gap between projected and actual team scores over 6-8 gameweeks (mean_bias > 0 means projections ran high). One gameweek is mostly luck, so never react to a single result. If status is PROJECTIONS_RUN_HIGH, treat small projected gains (especially those that need a hit) with extra scepticism; otherwise judge options on their merits. "
                 "If breaking news or injury intelligence reveals that any starter, squad member, or transfer target is injured, doubtful, or benched (e.g. risk level DOUBT_75/50/RULED_OUT or negative press conference report), you may issue a 'veto_player_ids' (list of their player IDs) to trigger a clean re-solve without them starting. "
                 "Provide your tactical rationale in EXACTLY two concise, impactful sentences balancing "
                 "expected points (xP), injury safety from latest news, defensive shielding vs differential upside, "
                 "and your competitive position. "
                 "Respond in strictly valid JSON format matching the schema."
             ),
-            "recent_performance": recent_performance or [],
+            "recent_performance": recent_performance or {},
             "manager_decryption_rubric": manager_decryption_rubric,
             "competitive_context": competitive_context or {},
             "chip_season_plan": chip_season_plan or {},

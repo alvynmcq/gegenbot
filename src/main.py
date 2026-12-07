@@ -335,6 +335,10 @@ def sync_decision_history_actuals(
             if actual_pts is not None and entry.get("actual_gw_score") != actual_pts:
                 entry["actual_gw_score"] = actual_pts
                 modified = True
+            transfer_cost = ev_data.get("event_transfers_cost")
+            if transfer_cost is not None and entry.get("actual_transfers_cost") != transfer_cost:
+                entry["actual_transfers_cost"] = transfer_cost
+                modified = True
             if gw in rank_deltas and entry.get("actual_overall_rank_change") != rank_deltas[gw]:
                 entry["actual_overall_rank_change"] = rank_deltas[gw]
                 modified = True
@@ -348,61 +352,56 @@ def sync_decision_history_actuals(
             logger.warning(f"Could not persist synchronized decision history: {e}")
 
 
-def _load_recent_performance_history(
-    limit: int = 3,
+ROLLING_ERROR_WINDOW = 8
+ROLLING_ERROR_MIN_WEEKS = 6
+
+
+def _rolling_projection_error(
+    window: int = ROLLING_ERROR_WINDOW,
+    min_weeks: int = ROLLING_ERROR_MIN_WEEKS,
     history_path: Optional[Union[str, Path]] = None,
-) -> List[Dict[str, Any]]:
-    """
-    Load recent gameweek decision and performance actuals from decisions_history.json.
-    Computes variance delta (actual - predicted) to feed recency feedback into the AI Director.
+) -> Dict[str, Any]:
+    """Summarise projected vs actual team score over several gameweeks.
+
+    Single gameweeks are dominated by noise, so the Director only sees the average
+    bias and absolute error over the last ``window`` completed weeks, and nothing
+    until ``min_weeks`` are available. Both sides are net of transfer hits.
     """
     history_file = Path(history_path or os.getenv("DECISION_HISTORY_PATH", "data/decisions_history.json"))
-    if not history_file.exists():
-        return []
-
     try:
-        with open(history_file, "r", encoding="utf-8") as f:
-            history = json.load(f)
-    except Exception:
-        return []
-
-    if not isinstance(history, list) or not history:
-        return []
-
-    # Sort by gameweek
-    sorted_history = sorted(history, key=lambda h: h.get("gameweek", 0))
-    recent_entries = sorted_history[-limit:]
-
-    formatted: List[Dict[str, Any]] = []
-    for h in recent_entries:
-        gw = h.get("gameweek")
-        pred_xp = h.get("predicted_net_xp")
-        actual_score = h.get("actual_gw_score")
-        variance_delta = None
-        variance_label = "PENDING_ACTUAL"
-        if pred_xp is not None and actual_score is not None:
-            variance_delta = round(actual_score - pred_xp, 2)
-            if variance_delta >= 10.0:
-                variance_label = "HIGH_POSITIVE_VARIANCE (OUTPERFORMANCE)"
-            elif variance_delta <= -15.0:
-                variance_label = "HIGH_NEGATIVE_VARIANCE (SEVERE_DOWNSIDE)"
-            else:
-                variance_label = "NORMAL_VARIANCE_BAND"
-
-        formatted.append({
-            "gameweek": gw,
-            "chosen_move": h.get("chosen_move"),
-            "captain": h.get("captain"),
-            "vice_captain": h.get("vice_captain"),
-            "predicted_net_xp": pred_xp,
-            "actual_gw_score": actual_score,
-            "variance_delta": variance_delta,
-            "variance_label": variance_label,
-            "overall_rank_change": h.get("actual_overall_rank_change"),
-        })
-
-    return formatted
-
+        history = json.loads(history_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        history = []
+    completed = []
+    for entry in sorted((h for h in history if isinstance(h, dict)), key=lambda h: h.get("gameweek") or 0):
+        predicted, actual = entry.get("predicted_net_xp"), entry.get("actual_gw_score")
+        if predicted is None or actual is None:
+            continue
+        completed.append((entry.get("gameweek"), float(predicted),
+                          float(actual) - float(entry.get("actual_transfers_cost") or 0)))
+    recent = completed[-window:]
+    summary: Dict[str, Any] = {"window_gameweeks": len(recent), "min_gameweeks": min_weeks}
+    if len(recent) < min_weeks:
+        summary["status"] = "INSUFFICIENT_HISTORY"
+        return summary
+    errors = [predicted - actual for _, predicted, actual in recent]
+    bias = sum(errors) / len(errors)
+    spread = (sum((e - bias) ** 2 for e in errors) / (len(errors) - 1)) ** 0.5
+    standard_error = spread / len(errors) ** 0.5
+    if bias > 2 * standard_error:
+        status = "PROJECTIONS_RUN_HIGH"
+    elif bias < -2 * standard_error:
+        status = "PROJECTIONS_RUN_LOW"
+    else:
+        status = "NO_CLEAR_BIAS"
+    summary.update(
+        status=status,
+        gameweeks=f"GW{recent[0][0]}-GW{recent[-1][0]}",
+        mean_bias=round(bias, 1),  # positive: projections above actual scores
+        mean_absolute_error=round(sum(abs(e) for e in errors) / len(errors), 1),
+        bias_standard_error=round(standard_error, 1),
+    )
+    return summary
 
 
 def run_pipeline(
@@ -909,7 +908,7 @@ def run_pipeline(
         focal_player_ids=focal_player_ids,
     )
 
-    recent_performance = _load_recent_performance_history(limit=3)
+    recent_performance = _rolling_projection_error()
 
     mode = director_mode(Path(os.getenv("STATE_DIR", "data")) / "replay" / "report.json")
     logger.info("Consulting AI Decision Director (mode: %s)...", mode)

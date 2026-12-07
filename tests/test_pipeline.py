@@ -2082,32 +2082,35 @@ def test_solver_disallows_defensive_captain():
 
 
 def test_director_recency_history_and_captain_guardrail(tmp_path):
-    """Verify _load_recent_performance_history and that AI Director rejects defensive captain overrides."""
-    from src.main import _load_recent_performance_history
+    """Verify the rolling projection error and that AI Director rejects defensive captain overrides."""
+    from src.main import _rolling_projection_error
     from src.agent.director import AIDirector
     from unittest.mock import patch, MagicMock
 
-    # 1. Test history loader
+    # 1. Fewer than six completed weeks: no signal at all, however bad one week was.
     history_file = tmp_path / "decisions_history.json"
-    dummy_history = [
-        {
-            "gameweek": 3,
-            "chosen_move": "Move A",
-            "captain": "Haaland",
-            "vice_captain": "Bruno",
-            "predicted_net_xp": 96.5,
-            "actual_gw_score": 45,
-            "actual_overall_rank_change": -722000,
-        }
-    ]
-    with open(history_file, "w", encoding="utf-8") as f:
-        json.dump(dummy_history, f)
+    history = [{"gameweek": gw, "predicted_net_xp": 60.0, "actual_gw_score": 55} for gw in range(1, 6)]
+    history[-1]["actual_gw_score"] = 5
+    history_file.write_text(json.dumps(history))
+    loaded = _rolling_projection_error(history_path=history_file)
+    assert loaded == {"window_gameweeks": 5, "min_gameweeks": 6, "status": "INSUFFICIENT_HISTORY"}
 
-    loaded = _load_recent_performance_history(limit=3, history_path=history_file)
-    assert len(loaded) == 1
-    assert loaded[0]["gameweek"] == 3
-    assert loaded[0]["variance_delta"] == -51.5
-    assert "SEVERE_DOWNSIDE" in loaded[0]["variance_label"]
+    # 2. A persistent gap is flagged; hits are taken off the actual score; only the last 8 weeks count.
+    history = [{"gameweek": 1, "predicted_net_xp": 10.0, "actual_gw_score": 90}] + [
+        {"gameweek": gw, "predicted_net_xp": 70.0, "actual_gw_score": 50 + gw % 3} for gw in range(2, 10)]
+    history[1].update(actual_gw_score=56, actual_transfers_cost=4)
+    history.append({"gameweek": 10, "predicted_net_xp": 72.0, "actual_gw_score": None})
+    history_file.write_text(json.dumps(history))
+    loaded = _rolling_projection_error(history_path=history_file)
+    assert loaded["status"] == "PROJECTIONS_RUN_HIGH"
+    assert loaded["window_gameweeks"] == 8 and loaded["gameweeks"] == "GW2-GW9"
+    assert 17 < loaded["mean_bias"] < 20
+
+    # 3. Noisy weeks that average out show no bias.
+    history = [{"gameweek": gw, "predicted_net_xp": 60.0, "actual_gw_score": 60 + (25 if gw % 2 else -25)}
+               for gw in range(1, 9)]
+    history_file.write_text(json.dumps(history))
+    assert _rolling_projection_error(history_path=history_file)["status"] == "NO_CLEAR_BIAS"
 
     # 2. Test AI Director rejects defensive captain override
     raw_data = {
