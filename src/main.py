@@ -569,8 +569,10 @@ def run_pipeline(
     # Any failure falls back to ep_next.
     learned_forecasts = None
     next_gw_source = os.getenv("FORECAST_NEXT_GW_SOURCE", "auto").strip().lower()
+    source_fallback = "model"
     if next_gw_source == "auto":
         choice = read_next_gw_source(Path(os.getenv("STATE_DIR", "data")) / "replay")
+        source_fallback = choice.get("fallback", "ep_next")
         next_gw_source = choice["source"]
         logger.info("Next-gameweek forecast: %s (%s)", next_gw_source,
                     "; ".join(f"{k}: {v}" for k, v in choice["verdicts"].items()))
@@ -600,8 +602,8 @@ def run_pipeline(
         review_note = f"{type(exc).__name__}: {exc}"
     logger.info("FPL Review projections: %s", review_note if review_forecasts is None else f"loaded ({review_note})")
     if next_gw_source == "fplreview" and review_forecasts is None:
-        logger.warning("FPL Review is the selected forecast but has no fresh export; using the points model.")
-        next_gw_source = "model"
+        logger.warning("FPL Review is the selected forecast but has no fresh export; using %s.", source_fallback)
+        next_gw_source = source_fallback
 
     # 3. Enrich player metrics with xP, underlying stats, and market odds
     logger.info("Computing expected points (xP), underlying form, FDR weighting, and market implied odds...")

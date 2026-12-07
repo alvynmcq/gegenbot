@@ -77,3 +77,22 @@ def test_reminders_once_per_stage_until_a_fresh_export_arrives(tmp_path):
     first = reminder_due(tmp_path, 16, 20, sent)
     assert "GW16" in first and reminder_due(tmp_path, 16, 19, sent) is None
     assert reminder_due(tmp_path, 16, 3, sent) is not None and reminder_due(tmp_path, 16, 30, sent) is None
+
+
+def test_fplreview_is_used_on_trial_until_its_weeks_are_scored_then_must_qualify():
+    def week(gw, rmse, top):
+        return {"season": "2026-2027", "gameweek": gw, "samples": 100, "rmse": rmse,
+                "official_rmse": 2.2, "top": top, "official_top": 6.0}
+
+    model = [week(gw, 2.1, 6.5) for gw in range(11, 15)]
+    choice = choose_next_gw_source({"points_model": model}, trial=("fplreview",))
+    assert (choice["source"], choice["fallback"]) == ("fplreview", "model")
+    assert "0 of 4" in choice["verdicts"]["fplreview"]
+    # Without exports there is no trial.
+    assert choose_next_gw_source({"points_model": model})["source"] == "model"
+    # Four scored weeks, losing on top players: back to the evidence.
+    losing = [week(gw, 2.0, 5.5) for gw in range(15, 19)]
+    assert choose_next_gw_source({"points_model": model, "fplreview": losing}, trial=("fplreview",))["source"] == "model"
+    winning = [week(gw, 2.0, 7.5) for gw in range(15, 19)]
+    choice = choose_next_gw_source({"points_model": model, "fplreview": winning}, trial=("fplreview",))
+    assert (choice["source"], choice["fallback"]) == ("fplreview", "model")

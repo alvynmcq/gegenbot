@@ -261,7 +261,7 @@ def _validate_snapshot(snapshot):
     return key
 
 
-def score_replay(snapshots, outcomes):
+def score_replay(snapshots, outcomes, trial=()):
     forecasts = defaultdict(list)
     by_source = defaultdict(list)
     head_to_head = defaultdict(list)
@@ -368,7 +368,7 @@ def score_replay(snapshots, outcomes):
         # Each of Gegenbot's own forecasts against ep_next on the same players, per live
         # gameweek, and which one should drive next-gameweek picks.
         "forecasts_vs_official": {source: _source_summary(source_weeks[source]) for source in CHALLENGER_SOURCES},
-        "next_gw_source": choose_next_gw_source(source_weeks),
+        "next_gw_source": choose_next_gw_source(source_weeks, trial),
         "gegenbot_forecast_by_source": {source: _metrics(rows) for source, rows in sorted(by_source.items())},
         "team_projection_by_policy": {name: _metrics(rows) for name, rows in sorted(projections.items())},
         "optimizer_vs_roll": _paired(roll_deltas),
@@ -516,7 +516,13 @@ def _source_summary(weeks):
     }
 
 
-def choose_next_gw_source(source_weeks):
+SOURCE_SETTING = {"points_model": "model", "learned": "learned", "blend": "blend", "fplreview": "fplreview"}
+# Trusted outside sources start in use, on trial, until their first SELECT_GAMEWEEKS live
+# gameweeks are scored; then they must qualify like any other forecast.
+TRIAL_SOURCES = ("fplreview",)
+
+
+def choose_next_gw_source(source_weeks, trial=()):
     """ep_next, unless one of Gegenbot's forecasts has beaten it live on both counts.
 
     A forecast qualifies with ``SELECT_GAMEWEEKS`` scored live gameweeks in which it
@@ -525,8 +531,12 @@ def choose_next_gw_source(source_weeks):
     alone is not enough: a 2023-26 backtest found the learned model's lower RMSE
     came with weaker top-of-ranking picks. Among qualifiers the larger top-player
     gain wins. Both forecasts keep being frozen, so the choice follows the evidence.
+
+    A source in ``trial`` (an outside forecast whose input is present) is used until
+    it has ``SELECT_GAMEWEEKS`` scored weeks. ``fallback`` is the best choice that
+    does not depend on an outside source, for a week whose input is missing.
     """
-    verdicts, best = {}, None
+    verdicts, best, best_own = {}, None, None
     for source in CHALLENGER_SOURCES:
         window = _window(source_weeks.get(source, []))
         if len(window) < SELECT_GAMEWEEKS:
@@ -539,11 +549,18 @@ def choose_next_gw_source(source_weeks):
             verdicts[source] = f"beats ep_next ({detail})"
             if best is None or gap > best[1]:
                 best = (source, gap)
+            if source not in TRIAL_SOURCES and (best_own is None or gap > best_own[1]):
+                best_own = (source, gap)
         else:
             verdicts[source] = f"does not beat ep_next ({detail})"
-    source = ({"points_model": "model", "learned": "learned", "blend": "blend", "fplreview": "fplreview"}[best[0]]
-              if best else "ep_next")
-    return {"source": source, "verdicts": verdicts}
+    fallback = SOURCE_SETTING[best_own[0]] if best_own else "ep_next"
+    source = SOURCE_SETTING[best[0]] if best else "ep_next"
+    for name in trial:
+        scored = len(_window(source_weeks.get(name, [])))
+        if scored < SELECT_GAMEWEEKS:
+            verdicts[name] = f"on trial: {scored} of {SELECT_GAMEWEEKS} live gameweeks scored"
+            source = SOURCE_SETTING[name]
+    return {"source": source, "verdicts": verdicts, "fallback": fallback}
 
 
 def _solver_settings_summary(rounds):
@@ -700,7 +717,10 @@ def refresh_report(root):
     if not snapshots:
         return None
     fetch_outcomes(snapshots, root / "outcomes")
-    report = score_replay(snapshots, _read_outcomes(root / "outcomes"))
+    # FPL Review goes on trial once its exports are being dropped in (STATE_DIR/fplreview).
+    exports = root.parent / "fplreview"
+    trial = TRIAL_SOURCES if exports.is_dir() and any(exports.glob("*.csv")) else ()
+    report = score_replay(snapshots, _read_outcomes(root / "outcomes"), trial)
     report["generated_at"] = datetime.now(timezone.utc).isoformat()
     atomic_write_json(root / "report.json", report)
     _alert_source_change(root, report["next_gw_source"])

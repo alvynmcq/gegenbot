@@ -370,9 +370,12 @@ hurts captaincy and transfers. Set `ep_next`, `model`, `learned`, `blend` or
 
 ### FPL Review projections
 
-FPL Review (subscription) is a fourth candidate, `fplreview`, judged by the same
-rule. Its projections have no public archive, so they cannot be backtested on past
-seasons; the evidence builds up live, from the first week with an export.
+FPL Review (subscription) is a fourth candidate, `fplreview`. As an established
+outside forecast it starts **on trial**: once exports are in `data/fplreview/` it
+drives picks until 4 of its live gameweeks are scored (from GW15 of 2026-27), then
+it must qualify by the same rule as the others or the choice reverts, with a
+Telegram alert either way. Its projections have no public archive, so they cannot
+be backtested on past seasons; the evidence builds up live.
 
 Once per gameweek, after the previous deadline (ideally within a day of the next
 one, so late news is in), download the Massive Data Planner CSV and copy it into
@@ -388,8 +391,8 @@ scp ~/Downloads/fplreview*.csv <user>@<pi>:~/gegenbot/data/fplreview/   # from a
   and archived whole as `data/fplreview/archive/<season>/gw<N>.csv`, so the season
   simulator can replay FPL Review's full horizon later.
 - When selected, its forecasts are used for every gameweek they cover, not just
-  the next. If the selected source has no fresh export that week, the points model
-  stands in.
+  the next. If it is selected but there is no fresh export that week, the best
+  of Gegenbot's own forecasts on the evidence (`fallback`) stands in.
 - The daemon sends a Telegram reminder 24 hours and again 4 hours before a deadline
   while no fresh export is in the folder. Downloads are by hand: Gegenbot does not
   log in to FPL Review.

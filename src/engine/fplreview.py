@@ -82,7 +82,7 @@ def reminder_due(state_dir: Path, gameweek: int, hours_left: float, sent: set) -
     return (f"📥 *FPL Review export needed for GW{gameweek}*\n\n"
             f"About {hours_left:.0f}h to the deadline and no fresh projections yet. Download the "
             f"Massive Data Planner CSV and copy it to `gegenbot/data/fplreview/`. Without it "
-            f"Gegenbot uses its own points model.")
+            f"Gegenbot uses its own forecasts this week.")
 
 
 def load_review_forecasts(state_dir: Path, bootstrap: Dict[str, Any], gameweek: int,
