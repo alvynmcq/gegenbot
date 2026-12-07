@@ -268,7 +268,7 @@ def score_replay(snapshots, outcomes):
     reports, seen, ai_deltas, roll_deltas, immediate_deltas = [], set(), [], [], []
     choice_deltas, override_deltas, veto_deltas, same_pick = [], [], [], []
     by_model = defaultdict(list)
-    learned_weeks = []
+    learned_weeks, captaincy, transfers = [], [], []
     for snapshot in sorted(snapshots, key=_key):
         key = _validate_snapshot(snapshot)
         if key in seen:
@@ -318,6 +318,13 @@ def score_replay(snapshots, outcomes):
                 "official_top": _top_mean(learned_pairs, 1),
             })
         scores = {name: score_pick(pick, actuals) for name, pick in snapshot["policies"].items()}
+        executed = _executed_policy(snapshot)
+        captain = _captaincy(snapshot, executed, actuals)
+        if captain is not None:
+            captaincy.append(captain)
+        transfer = _transfer_value(snapshot, executed, key, outcomes)
+        if transfer is not None:
+            transfers.append(transfer)
         for name, pick in snapshot["policies"].items():
             projected = _number(pick.get("projected_net_xp"))
             if projected is not None and scores[name] is not None:
@@ -375,7 +382,99 @@ def score_replay(snapshots, outcomes):
         # for reviewing later in the season. Nothing tunes them automatically.
         "solver_settings": _solver_settings_summary(reports),
         "director_verdict": director_verdict(_paired(ai_deltas)),
+        # What the team actually played, judged on points rather than forecast error.
+        "decision_quality": {"captaincy": _captaincy_summary(captaincy),
+                             "transfers": _transfer_summary(transfers)},
         "director_models": {model: _paired(deltas) for model, deltas in sorted(by_model.items())},
+    }
+
+
+CAPTAIN_SOURCES = ("gegenbot", "official_ep_next", "points_model", "learned")
+TRANSFER_WEEKS = 3
+
+
+def _executed_policy(snapshot):
+    """The policy the bot submitted: the LLM's pick when it was in charge, else the solver's."""
+    policies = snapshot["policies"]
+    if snapshot.get("director_source") == "LLM_DIRECTOR" and "ai_director" in policies:
+        return "ai_director"
+    return "optimizer_only"
+
+
+def _captaincy(snapshot, policy, actuals):
+    """Captain points against the best starter, and what each forecast's top starter scored."""
+    pick = snapshot["policies"].get(policy)
+    if not pick:
+        return None
+    starters = [pid for pid, _ in pick["starters"]]
+    if not set(starters) <= actuals.keys() or pick["captain"] not in actuals:
+        return None
+    played = [pid for pid in starters if actuals[pid]["minutes"] > 0]
+    if not played:
+        return None
+    armband = pick["captain"] if actuals[pick["captain"]]["minutes"] > 0 else pick["vice"]
+    row = {"gameweek": snapshot["gameweek"],
+           "captain": actuals[armband]["points"] if actuals.get(armband, {}).get("minutes", 0) > 0 else 0,
+           "best": max(actuals[pid]["points"] for pid in played)}
+    forecasts = snapshot["forecasts"]
+    for source in CAPTAIN_SOURCES:
+        ranked = [(_number((forecasts.get(str(pid)) or {}).get(source)), pid) for pid in starters]
+        ranked = [(xp, pid) for xp, pid in ranked if xp is not None]
+        if len(ranked) == len(starters):
+            row[source] = actuals[max(ranked)[1]]["points"]
+    return row
+
+
+def _captaincy_summary(rows):
+    if not rows:
+        return {"gameweeks": 0}
+    summary = {"gameweeks": len(rows), "mean_captain_points": round(mean(r["captain"] for r in rows), 2),
+               "mean_best_starter_points": round(mean(r["best"] for r in rows), 2),
+               "picked_best": sum(r["captain"] == r["best"] for r in rows)}
+    # Same weeks for every source, so the means are comparable.
+    sources = [s for s in CAPTAIN_SOURCES if all(s in r for r in rows)]
+    summary["by_forecast_top_starter"] = {s: round(mean(r[s] for r in rows), 2) for s in sources}
+    summary["by_gameweek"] = rows
+    return summary
+
+
+def _squad(pick):
+    return {pid for pid, _ in pick["starters"] + pick["bench"]}
+
+
+def _transfer_value(snapshot, policy, key, outcomes):
+    """Points the players bought scored minus those sold, this week and the next two, less the hit.
+
+    Raw player totals, not lineup-adjusted: it measures the transfers, not selection.
+    Wildcards and free hits are left out (whole-squad changes, no hit).
+    """
+    policies = snapshot["policies"]
+    pick, roll = policies.get(policy), policies.get("roll")
+    if not pick or not roll or pick.get("chip") in ("wildcard", "freehit"):
+        return None
+    bought, sold = _squad(pick) - _squad(roll), _squad(roll) - _squad(pick)
+    if not bought:
+        return None
+    weeks = []
+    for week in range(key[1], key[1] + TRANSFER_WEEKS):
+        outcome = outcomes.get((key[0], week))
+        if outcome is None:
+            break
+        points = {int(pid): row["points"] for pid, row in outcome["players"].items()}
+        weeks.append(sum(points.get(pid, 0) for pid in bought) - sum(points.get(pid, 0) for pid in sold))
+    if not weeks:
+        return None
+    return {"gameweek": key[1], "bought": sorted(bought), "sold": sorted(sold), "hit": pick["hit"],
+            "weeks_scored": len(weeks), "net_points": sum(weeks) - pick["hit"], "by_week": weeks}
+
+
+def _transfer_summary(rows):
+    complete = [r for r in rows if r["weeks_scored"] == TRANSFER_WEEKS]
+    return {
+        "transfer_weeks": len(rows), "complete": len(complete),
+        f"mean_net_points_{TRANSFER_WEEKS}gw": round(mean(r["net_points"] for r in complete), 2) if complete else None,
+        "first_week_net_points": round(mean(r["by_week"][0] - r["hit"] for r in rows), 2) if rows else None,
+        "by_gameweek": rows,
     }
 
 

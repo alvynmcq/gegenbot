@@ -248,6 +248,15 @@ An optional `max_hit_points` defaults to zero. Use a separate snapshot directory
 for alternate experiments. Reconstruction runs offline and reports optimizer
 benchmarks without creating a retrospective AI decision.
 
+`decision_quality` judges what the team actually played (the Director's pick
+when it was in charge, else the solver's) on points rather than forecast error:
+- `captaincy`: the armband's points against the best starter, and what the top
+  starter by each forecast (Gegenbot, `ep_next`, points model, learned) scored on
+  the same weeks.
+- `transfers`: points scored by the players bought minus those sold, in the
+  transfer week and the next two, less any hit. These are raw player totals, so
+  they measure the transfer, not lineup selection. Wildcards and free hits are left out.
+
 `report.json` also lists `solver_settings`: the bench weight, horizon discount,
 multi-week blend, horizon length and rival variance weight each scored gameweek
 was solved with, and the mean optimizer score under each. They are for review

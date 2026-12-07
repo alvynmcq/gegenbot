@@ -175,3 +175,24 @@ def test_report_groups_scored_gameweeks_by_solver_settings():
         {"settings": None, "gameweeks": [11], "mean_optimizer_score": 50},
         {"settings": settings, "gameweeks": [12, 13], "mean_optimizer_score": 65},
     ]
+
+
+def test_decision_quality_scores_captaincy_and_transfers(snapshot, outcome, selection):
+    # Roll keeps player 7; the executed pick (LLM in charge) swapped 7 for 16 with a hit.
+    bought = dict(selection, bench=[(2, 1), (12, 3), (6, 2), (16, 2)], captain=9, vice=8)
+    snapshot["policies"]["ai_director"] = bought
+    for pid in range(1, 17):
+        snapshot["forecasts"].setdefault(str(pid), {})
+    snapshot["forecasts"]["8"]["learned"] = 9
+    outcome["players"]["16"] = {"minutes": 90, "points": 8}
+    later = deepcopy(outcome)
+    later["gameweek"] = 10
+    later["players"]["16"]["points"] = 1
+    later["players"]["7"]["points"] = 5
+    report = score_replay([snapshot], {("2026-2027", 9): outcome, ("2026-2027", 10): later})
+    captaincy = report["decision_quality"]["captaincy"]
+    assert captaincy["mean_captain_points"] == 10 and captaincy["picked_best"] == 1
+    transfers = report["decision_quality"]["transfers"]["by_gameweek"][0]
+    # (8 - 2) then (1 - 5), less the 4-point hit; only two of three weeks are scored.
+    assert transfers["by_week"] == [6, -4] and transfers["net_points"] == -2 and transfers["weeks_scored"] == 2
+    assert report["decision_quality"]["transfers"]["complete"] == 0
