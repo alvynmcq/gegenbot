@@ -877,7 +877,7 @@ def run_pipeline(
 
     def optimize_strategy(veto=()):
         planner = None
-        if len(planning_weeks) > 1:
+        if len(planning_weeks) > 1 or (schedule_complete and gw_id >= 38):  # GW38: chips expire
             planner = RollingPlanner(
                 optimizer, gw_id, planning_weeks, current_squad_ids, bank_m, free_transfers,
                 selling_prices=selling_prices,

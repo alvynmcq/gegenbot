@@ -47,3 +47,15 @@ def test_later_estimates_stop_at_each_chips_expiry_and_are_discounted(monkeypatc
 def test_more_weeks_left_raise_the_value_of_waiting():
     assert chipplan.expected_best(1) == 0.0
     assert 0.5 < chipplan.expected_best(2) < chipplan.expected_best(5) < chipplan.expected_best(15) < 2.0
+
+
+def test_standing_values_shrink_as_the_window_closes(monkeypatch):
+    monkeypatch.setenv("CHIP_PLAN_DISCOUNT", "1")
+    monkeypatch.setenv("FREE_HIT_MIN_XP_GAIN", "10")
+    players = _squad()
+    fixtures = [{"event": w, "team_h": h, "team_a": h + 1, "finished": False}
+                for w in range(10, 39) for h in range(1, 21, 2)]
+    long = chipplan.later_estimates(players, players, fixtures, [10, 11, 12], {"freehit": 38})
+    short = chipplan.later_estimates(players, players, fixtures, [35, 36, 37], {"freehit": 38})
+    assert long["freehit"][13] == round(10 * (1 - 0.9 ** 26), 2)
+    assert short["freehit"][38] == round(10 * 0.1, 2)

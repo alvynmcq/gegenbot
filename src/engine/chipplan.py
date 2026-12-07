@@ -9,7 +9,8 @@ Gains for the current week and the rest of the planning horizon come from the
 rolling planner. Later weeks use fixture-count estimates: a player's expected
 points per fixture times the fixtures his club plays that week. That makes
 double and blank gameweeks visible months ahead. The Wildcard and Free Hit
-also carry a standing value for any later week (their gain thresholds). Later estimates are discounted
+also carry a standing value (their gain thresholds) times the chance that an
+opportunity arises in the weeks left (``CHIP_PLAN_EVENT_RATE`` per week). Later estimates are discounted
 (``CHIP_PLAN_DISCOUNT``) because the squad and forecasts will change. Bench
 Boost and Triple Captain estimates are raised by the expected best of the
 remaining weeks (``CHIP_PLAN_SPREAD``): waiting keeps the chance of a better week.
@@ -149,6 +150,11 @@ def expected_best(n: int) -> float:
     return NormalDist().inv_cdf((n - 0.375) / (n + 0.25))
 
 
+def event_rate() -> float:
+    """Weekly chance that an unforeseen opportunity for a Wildcard or Free Hit arises."""
+    return min(1.0, max(0.0, float(os.getenv("CHIP_PLAN_EVENT_RATE", "0.1"))))
+
+
 def free_hit_value() -> float:
     """What a Free Hit is expected to gain in an ordinary later week."""
     return max(0.0, float(os.getenv("FREE_HIT_MIN_XP_GAIN", "14.0")))
@@ -178,8 +184,14 @@ def later_estimates(players: Mapping[int, dict], squad: Iterable[int], fixtures:
     factor = discount()
     scheduled = [week for week in later if counts[week]]  # skip unscheduled weeks
     out: Dict[str, Dict[int, float]] = defaultdict(dict)
+    # A standing value is an opportunity that may or may not arise in the weeks left
+    # (an injury crisis, a late blank): worth more with more weeks to wait for it.
+    left = {chip: sum(1 for w in scheduled if w <= stop) for chip, stop in expiry.items()}
+    chance = {chip: 1 - (1 - event_rate()) ** n for chip, n in left.items()}
     for week in scheduled:
-        estimate = estimated_gains(players, squad, counts, rates, week, wildcard_value(), free_hit_value())
+        estimate = estimated_gains(players, squad, counts, rates, week,
+                                   wildcard_value() * chance.get("wildcard", 0.0),
+                                   free_hit_value() * chance.get("freehit", 0.0))
         for chip, stop in expiry.items():
             if week <= stop:
                 # Bench Boost and Triple Captain: the best of n uncertain later weeks beats

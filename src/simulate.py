@@ -260,7 +260,7 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventor
             break
         weeks.append(week)
     planner = None
-    if len(weeks) > 1:
+    if len(weeks) > 1 or gw >= 38:  # GW38: let the chip plan spend what is left
         planner = RollingPlanner(optimizer, gw, weeks, squad, bank, free, selling_prices=selling,
                                  max_hit_points=hit_cap, fixtures=fixtures, fixture_risk=risk)
     chips_on = os.getenv("ENABLE_AUTO_CHIPS", "false").lower() in ("true", "1", "yes")
@@ -410,15 +410,21 @@ FIXTURE_GRID = {
     "known + predicted": {},
     "known, thresholds only": {"FIXTURE_RISK": "false", "CHIP_PLAN": "false"},
 }
+# Chance per week that an unforeseen Wildcard/Free Hit opportunity arises.
+EVENT_GRID = {
+    "event rate 0.1": {},
+    "event rate 0.05": {"CHIP_PLAN_EVENT_RATE": "0.05"},
+    "event rate 0.2": {"CHIP_PLAN_EVENT_RATE": "0.2"},
+}
 GRIDS = {"settings": GRID, "chips": CHIP_GRID, "chipplan": PLAN_GRID, "sampling": SAMPLE_GRID,
-         "fixtures": FIXTURE_GRID}
+         "fixtures": FIXTURE_GRID, "events": EVENT_GRID}
 # Live solver settings that are not in the environment of a fresh process.
 LIVE_ENV = {"DECAY_FACTOR": "0.85", "HORIZON_LENGTH": "3", "BENCH_WEIGHT_FACTOR": "0.10",
             "HIT_MIN_NET_XP_GAIN": "5.0", "ROLLING_BONUS_XP": "1.5", "FPL_MAX_HIT_POINTS": "0",
             "MULTI_PERIOD_PLAN": "true", "MULTI_PERIOD_TIME_LIMIT": "30",
             "ENABLE_AUTO_CHIPS": "true", "WILDCARD_MIN_XP_GAIN": "18.0", "FREE_HIT_MIN_XP_GAIN": "14.0",
             "BENCH_BOOST_MIN_BENCH_XP": "16.0", "TRIPLE_CAPTAIN_MIN_XP": "11.5",
-            "CHIP_PLAN": "true", "CHIP_PLAN_DISCOUNT": "0.7", "CHIP_PLAN_SPREAD": "0.25",
+            "CHIP_PLAN": "true", "CHIP_PLAN_DISCOUNT": "0.7", "CHIP_PLAN_SPREAD": "0.25", "CHIP_PLAN_EVENT_RATE": "0.1",
             "SAMPLED_PROJECTIONS": "0", "SAMPLE_SIGMA": "0.2", "SAMPLE_CHOICE": "mean",
             "SIM_SCHEDULE": "known", "FIXTURE_RISK": "true",
             "TARGET_WILDCARD_GW": "", "TARGET_FREE_HIT_GW": "", "TARGET_BENCH_BOOST_GW": "",

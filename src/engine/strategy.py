@@ -1,4 +1,5 @@
 """Bounded rolling transfer search and chip counterfactuals."""
+import logging
 import os
 from collections import Counter
 from copy import copy
@@ -8,6 +9,8 @@ from math import sqrt
 from src.chips import available_chips
 from src.engine import chipplan
 from src.engine.rivalry import relative_sd, risk_price
+
+logger = logging.getLogger(__name__)
 
 RISK_WEIGHTS = {"DEFEND": 0.45, "NEUTRAL": 0.22, "CHASE": 0.10}
 REBUILD_CHIPS = {"wildcard", "freehit"}
@@ -475,6 +478,11 @@ class RollingPlanner:
                 by_week[self.gameweek] = now
             gains[chip] = by_week
         plan = chipplan.schedule(gains)
+        logger.info("Season chip plan GW%d: %s", self.gameweek, "; ".join(
+            f"{chip} -> {'GW' + str(plan.get(chip)) if plan.get(chip) else 'none'} "
+            f"(now {gains[chip].get(self.gameweek, float('nan')):+.1f}, best later "
+            f"{max((g for w, g in gains[chip].items() if w != self.gameweek), default=0.0):+.1f}, "
+            f"expires GW{expiry[chip]})" for chip in sorted(gains)))
         for chip, evaluation in chip_result.evaluations.items():
             week = plan.get(chip)
             now_gain = gains.get(chip, {}).get(self.gameweek)
