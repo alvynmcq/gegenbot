@@ -140,3 +140,21 @@ def test_refresh_report_fetches_outcomes_and_writes_report(tmp_path, snapshot, o
     assert report["rounds"][0]["status"] == "scored"
     assert json.loads((tmp_path / "report.json").read_text())["rounds"][0]["gameweek"] == 9
     assert refresh_report(tmp_path / "empty") is None
+
+
+def test_daemon_alerts_when_deadline_passes_without_snapshot(tmp_path, monkeypatch):
+    from src.main import _alert_if_snapshot_missing
+
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    events = [{"id": 1, "deadline_time": "2026-08-21T17:30:00Z"}]
+    with patch("src.main.TelegramNotifier") as notifier:
+        assert _alert_if_snapshot_missing(events, 14) is True
+        notifier.return_value.send_message.assert_called_once()
+        assert "GW14" in notifier.return_value.send_message.call_args[0][0]
+
+    path = tmp_path / "replay" / "snapshots" / "2026-2027" / "gw14.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    with patch("src.main.TelegramNotifier") as notifier:
+        assert _alert_if_snapshot_missing(events, 14) is False
+        notifier.return_value.send_message.assert_not_called()

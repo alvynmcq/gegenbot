@@ -15,8 +15,11 @@ services:
       - ./data:/app/data
       - ./src:/app/src
       - ./.env:/app/.env:ro
+    # Run as the host user so files written to ./data stay readable outside Docker.
+    user: "1000:1000"
     environment:
       - PYTHONPATH=/app
+      - HOME=/tmp
       - FLASK_HOST=0.0.0.0
       - FLASK_PORT=5000
     restart: unless-stopped
@@ -39,8 +42,11 @@ services:
       - ./data:/app/data
       - ./src:/app/src
       - ./.env:/app/.env:ro
+    # Run as the host user so files written to ./data stay readable outside Docker.
+    user: "1000:1000"
     environment:
       - PYTHONPATH=/app
+      - HOME=/tmp
     restart: unless-stopped
     depends_on:
       - fpl-dashboard

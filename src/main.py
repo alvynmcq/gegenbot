@@ -1188,6 +1188,26 @@ def run_post_deadline_intel(client: FPLClient, target_gw: Optional[int] = None):
     logger.info("Post-deadline intelligence briefing completed.")
 
 
+def _alert_if_snapshot_missing(events: List[Dict[str, Any]], gw_id: int) -> bool:
+    """Warn on Telegram when a deadline passed without a frozen replay snapshot."""
+    season = forecast_season(events)
+    if not season:
+        return False
+    path = Path(os.getenv("STATE_DIR", "data")) / "replay" / "snapshots" / season / f"gw{gw_id:02}.json"
+    if path.exists():
+        return False
+    logger.warning("No replay snapshot was saved for GW%s before its deadline.", gw_id)
+    try:
+        TelegramNotifier().send_message(
+            f"⚠️ *No replay snapshot for GW{gw_id}*\n\n"
+            "The deadline passed without Gegenbot freezing its forecasts and picks, so this "
+            "gameweek cannot be scored. Check the worker log around T-90m."
+        )
+    except Exception as e:
+        logger.warning(f"Failed to send missing-snapshot alert: {e}")
+    return True
+
+
 def run_daemon(client: FPLClient):
     """
     Continuous background daemon scheduler.
@@ -1254,6 +1274,7 @@ def run_daemon(client: FPLClient):
                 logger.info(f"📡 Gameweek {gw_id} underway (+5m passed deadline). Triggering post-deadline scanner...")
                 run_post_deadline_intel(client, target_gw=gw_id)
                 post_scanned_gameweeks.add(gw_id)
+                _alert_if_snapshot_missing(events, gw_id)
                 # The previous gameweek is normally finalized by now, so score its frozen decision.
                 try:
                     report = refresh_report(Path(os.getenv("STATE_DIR", "data")) / "replay")
