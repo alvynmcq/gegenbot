@@ -365,7 +365,34 @@ the weekly numbers. Lower error alone is not enough. In a 2023-26 backtest over
 five 10-week periods, the learned model had the lowest RMSE (1.943 vs 1.964 for
 the points model), but its top 20 scored 4.58 points each against the points
 model's 4.85. It pulls the best players' forecasts toward the average, which
-hurts captaincy and transfers. Set `ep_next`, `model` or `learned` to force a source.
+hurts captaincy and transfers. Set `ep_next`, `model`, `learned`, `blend` or
+`fplreview` to force a source.
+
+### FPL Review projections
+
+FPL Review (subscription) is a fourth candidate, `fplreview`, judged by the same
+rule. Its projections have no public archive, so they cannot be backtested on past
+seasons; the evidence builds up live, from the first week with an export.
+
+Once per gameweek, after the previous deadline (ideally within a day of the next
+one, so late news is in), download the Massive Data Planner CSV and copy it into
+`data/fplreview/`:
+
+```bash
+scp ~/Downloads/fplreview*.csv <user>@<pi>:~/gegenbot/data/fplreview/   # from a Mac
+```
+
+- The newest file is used if its first gameweek is the one being decided; an older
+  export is stale and ignored. It must name at least 90% of FPL's players.
+- Each fresh export is frozen into the replay snapshot as `fplreview` (next week)
+  and archived whole as `data/fplreview/archive/<season>/gw<N>.csv`, so the season
+  simulator can replay FPL Review's full horizon later.
+- When selected, its forecasts are used for every gameweek they cover, not just
+  the next. If the selected source has no fresh export that week, the points model
+  stands in.
+- The daemon sends a Telegram reminder 24 hours and again 4 hours before a deadline
+  while no fresh export is in the folder. Downloads are by hand: Gegenbot does not
+  log in to FPL Review.
 
 ### Season simulator
 
@@ -380,8 +407,13 @@ deadline:
 It then follows the live path: metrics, optimizer, rolling planner and multi-week
 plan, then the solver's pick. The squad, bank, purchase prices, free transfers (up
 to five) and hits carry over each week, and every gameweek is scored with
-`src.replay.score_pick`. Not simulated: the LLM Director, news vetoes, chips and the
-learned model.
+`src.replay.score_pick`. Chips follow the live rules (`ENABLE_AUTO_CHIPS`, the
+four thresholds, the rolling planner's play-now-or-wait comparison and the final
+Bench Boost / Triple Captain recheck) with each season's real chip set: in 2024-25
+a Wildcard per half plus one Free Hit, Bench Boost and Triple Captain; from 2025-26
+two of each, one per half (GW1-19, GW20-38). A Free Hit squad reverts the next week,
+and saved free transfers survive a Wildcard or Free Hit. Not simulated: the LLM
+Director, news vetoes and the learned model.
 
 Every run starts from a fresh £100m squad at GW3, and the schedule is the final
 one, so rearranged fixtures are known early. Season totals therefore run high;
@@ -390,12 +422,14 @@ compare settings with each other, not with real managers.
 ```bash
 python -m src.simulate run --season 2025-26 --set FPL_MAX_HIT_POINTS=4   # one configuration
 python -m src.simulate grid --workers 3          # each standard alternative vs live defaults, 2024-25 and 2025-26
+python -m src.simulate grid --grid chips --workers 3   # chip thresholds, results in logs/simulations/chips/
 ```
 
 Results go to `logs/simulations/` (one JSON per season and configuration, plus
 `summary.txt`). A full grid takes about two hours on a Raspberry Pi 5.
 
-Grid results on 2024-25 and 2025-26 (points over both seasons, vs live defaults):
+Settings grid results on 2024-25 and 2025-26, run before chips were simulated
+(points over both seasons, vs live defaults):
 
 | Change from live | Points | Read |
 |---|---|---|

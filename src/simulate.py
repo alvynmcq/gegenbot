@@ -12,8 +12,10 @@ and nothing later:
 
 The decision path is the live one up to the solver's pick: player metrics, the
 optimizer, the rolling planner and the multi-week plan, then
-``optimizer_choice_index``. The LLM Director, news vetoes and chips are not
-simulated. The squad, bank, purchase prices (FPL's half-profit selling rule),
+``optimizer_choice_index``, then the live recheck of a Bench Boost or Triple
+Captain against the final lineup. Chips follow ``ENABLE_AUTO_CHIPS`` and the
+threshold settings, with the season's real chip set (see ``chip_inventory``). The
+LLM Director and news vetoes are not simulated. The squad, bank, purchase prices (FPL's half-profit selling rule),
 free transfers (rolling up to five) and hits carry over week to week, and each
 gameweek is scored on finalized points with ``src.replay.score_pick``.
 
@@ -23,6 +25,7 @@ process:
 
     python -m src.simulate run --season 2025-26 --set FPL_MAX_HIT_POINTS=4
     python -m src.simulate grid --season 2024-25 --season 2025-26   # standard comparison
+    python -m src.simulate grid --grid chips                          # chip thresholds
 """
 from __future__ import annotations
 
@@ -55,6 +58,31 @@ def _none(value):
     except TypeError:
         pass
     return value.item() if hasattr(value, "item") else value
+
+
+def chip_inventory(season: str) -> List[Dict[str, Any]]:
+    """The chips a manager held, in the shape of FPL's my-team ``chips`` list.
+
+    2024-25: a Wildcard for each half, one Free Hit, Bench Boost and Triple Captain.
+    From 2025-26: two of each, one per half (GW1-19, GW20-38).
+    """
+    halves = ((1, 19), (20, 38))
+    if int(season[:4]) >= 2025:
+        spans = [(name, half) for name in ("wildcard", "freehit", "bboost", "3xc") for half in halves]
+    else:
+        spans = [("wildcard", half) for half in halves] + [(name, (1, 38)) for name in ("freehit", "bboost", "3xc")]
+    return [{"name": name, "start_event": start, "stop_event": stop, "status_for_entry": "available",
+             "played_by_entry": []} for name, (start, stop) in spans]
+
+
+def play_chip(inventory: List[Dict[str, Any]], chip: str, gw: int) -> None:
+    """Spend the instance of ``chip`` whose window holds ``gw`` (the one expiring first)."""
+    held = [c for c in inventory if c["name"] == chip and c["status_for_entry"] == "available"
+            and c["start_event"] <= gw <= c["stop_event"]]
+    if not held:
+        raise ValueError(f"{chip} is not available in GW{gw}")
+    spent = min(held, key=lambda c: c["stop_event"])
+    spent.update(status_for_entry="played", played_by_entry=[gw])
 
 
 def sell_price(bought: int, now: int) -> int:
@@ -162,8 +190,39 @@ def _players(data: SeasonData, gw: int, source: str):
     return players, fixtures
 
 
-def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap):
+def _lineup_chip(optimizer, result, chosen, planner, recommended, gw):
+    """The live recheck of a Bench Boost or Triple Captain against the final lineup (src.main)."""
+    active = chosen.active_chip
+    lineup_chip = active or (recommended if planner is None else None)
+    if lineup_chip not in ("bboost", "3xc"):
+        return active
+    baseline = chosen.model_copy(deep=True)
+    if active == "bboost":
+        baseline.net_xp -= sum(p.xp for p in baseline.bench)
+    elif active == "3xc":
+        baseline.net_xp -= baseline.captain.xp
+    if lineup_chip == "bboost":
+        evaluation = optimizer.evaluate_bench_boost(
+            baseline, min_bench_xp=float(os.getenv("BENCH_BOOST_MIN_BENCH_XP", "16.0")), current_gw=gw)
+    else:
+        evaluation = optimizer.evaluate_triple_captain(
+            baseline, min_captain_xp=float(os.getenv("TRIPLE_CAPTAIN_MIN_XP", "11.5")), current_gw=gw)
+    active = lineup_chip if evaluation.threshold_met else None
+    if active and planner is not None:
+        ordinary = max(c.strategic_value_score for c in result.candidates if not c.active_chip)
+        chosen.net_xp = evaluation.projected_xp
+        opportunity = result.chip_evaluation.evaluations[lineup_chip].opportunity or {}
+        planner.record(chosen, opportunity_cost=opportunity.get("best_later_gain") or 0.0)
+        if chosen.strategic_value_score - ordinary <= 0:
+            active = None
+    chosen.active_chip = active
+    chosen.net_xp = evaluation.projected_xp if active else round(baseline.net_xp, 2)
+    return active
+
+
+def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap, inventory=()):
     """The live decision path up to the solver's pick (see run_pipeline in src.main)."""
+    from src.chips import available_chips
     from src.engine.horizon import add_horizon_candidate
     from src.engine.optimizer import FPLOptimizer, optimizer_choice_index
     from src.engine.strategy import RollingPlanner
@@ -179,9 +238,13 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap):
     if len(weeks) > 1:
         planner = RollingPlanner(optimizer, gw, weeks, squad, bank, free, selling_prices=selling,
                                  max_hit_points=hit_cap)
+    chips_on = os.getenv("ENABLE_AUTO_CHIPS", "false").lower() in ("true", "1", "yes")
+    eligible = available_chips(gw, list(inventory)) if chips_on else []
     result = optimizer.optimize(current_squad_ids=squad, bank_m=bank, free_transfers=free,
-                                selling_prices=selling, current_gw=gw, evaluate_chips=False,
-                                include_chip_candidates=False, rolling_strategy=planner is not None)
+                                selling_prices=selling, current_gw=gw, evaluate_chips=bool(eligible),
+                                available_chips=eligible,
+                                include_chip_candidates=planner is None and bool(eligible),
+                                rolling_strategy=planner is not None)
     if planner is not None and os.getenv("MULTI_PERIOD_PLAN", "true").lower() in ("true", "1", "yes"):
         try:
             add_horizon_candidate(optimizer, planner, result, current_squad_ids=squad, bank_m=bank,
@@ -189,12 +252,18 @@ def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap):
         except Exception as exc:
             logger.warning("GW%s multi-week plan failed (%s)", gw, exc)
     if planner is not None:
-        planner.annotate(result, [], False)
+        planner.annotate(result, list(inventory), bool(eligible))
     # The live executor refuses anything above the hit cap.
     result.candidates = [c for c in result.candidates if c.hit_cost <= hit_cap] or result.candidates[:1]
-    chosen = result.candidates[optimizer_choice_index(result)]
+    chosen = result.candidates[optimizer_choice_index(result)].model_copy(deep=True)
+    recommended = result.chip_evaluation.recommended_chip if result.chip_evaluation else None
+    chip = _lineup_chip(optimizer, result, chosen, planner, recommended, gw) if eligible else None
+    if chip and chip not in eligible:
+        raise RuntimeError(f"GW{gw}: chose unavailable chip {chip}")
+    chosen.active_chip = chip
     if planner is not None and chosen.rolling_plan is not None:
-        planner.record(chosen)
+        later = (chosen.rolling_plan or {}).get("chip_opportunity_cost", 0.0) if chip else 0.0
+        planner.record(chosen, opportunity_cost=later)
     return optimizer, chosen
 
 
@@ -207,6 +276,7 @@ def simulate(data: SeasonData, source: str = "model", start_gw: int = START_GW,
         raise ValueError(f"{data.season} has results only up to GW{data.last_gameweek}")
     end_gw = end_gw or data.last_gameweek
     squad, bank, free, bought, rounds = None, 0, 1, {}, []
+    inventory = chip_inventory(data.season)
     started = time.monotonic()
     for gw in range(start_gw, end_gw + 1):
         players, fixtures = _players(data, gw, source)
@@ -220,31 +290,43 @@ def simulate(data: SeasonData, source: str = "model", start_gw: int = START_GW,
         # Players who left the game are sold at their last price.
         squad = [pid for pid in squad if pid in price] + [pid for pid in squad if pid not in price]
         selling = {pid: sell_price(bought[pid], price.get(pid, bought[pid])) / 10 for pid in squad}
-        optimizer, chosen = _decide(players, fixtures, gw, squad, bank / 10, free, selling, hit_cap)
+        optimizer, chosen = _decide(players, fixtures, gw, squad, bank / 10, free, selling, hit_cap, inventory)
+        chip = chosen.active_chip
+        if chip:
+            play_chip(inventory, chip, gw)
         incoming = [t.player_in.id for t in chosen.transfers]
         outgoing = [t.player_out.id for t in chosen.transfers]
-        bank += sum(round(selling[p] * 10) for p in outgoing) - sum(price[p] for p in incoming)
-        for pid in outgoing:
-            bought.pop(pid, None)
-        for pid in incoming:
-            bought[pid] = price[pid]
-        squad = [p.id for p in chosen.starters + chosen.bench]
-        hits = 4 * max(0, len(incoming) - free)
-        free = min(MAX_FREE_TRANSFERS, max(0, free - len(incoming)) + 1)
+        picked = [p.id for p in chosen.starters + chosen.bench]
+        if chip == "freehit":
+            # One week only: the squad, bank and prices revert; saved transfers are kept.
+            hits, free = 0, min(MAX_FREE_TRANSFERS, free + 1)
+        else:
+            bank += sum(round(selling[p] * 10) for p in outgoing) - sum(price[p] for p in incoming)
+            for pid in outgoing:
+                bought.pop(pid, None)
+            for pid in incoming:
+                bought[pid] = price[pid]
+            squad = picked
+            if chip == "wildcard":  # unlimited free transfers; saved ones are kept
+                hits, free = 0, min(MAX_FREE_TRANSFERS, free + 1)
+            else:
+                hits = 4 * max(0, len(incoming) - free)
+                free = min(MAX_FREE_TRANSFERS, max(0, free - len(incoming)) + 1)
         pick = {"starters": [[p.id, p.element_type] for p in chosen.starters],
                 "bench": [[p.id, p.element_type] for p in chosen.bench],
-                "captain": chosen.captain.id, "vice": chosen.vice_captain.id, "chip": None, "hit": hits}
-        points = score_pick(pick, data.outcomes(gw, squad))
+                "captain": chosen.captain.id, "vice": chosen.vice_captain.id, "chip": chip, "hit": hits}
+        points = score_pick(pick, data.outcomes(gw, picked))
         captain = data.outcomes(gw, [chosen.captain.id])[chosen.captain.id]["points"]
-        rounds.append({"gameweek": gw, "points": points, "hit": hits, "transfers": len(incoming),
+        rounds.append({"gameweek": gw, "points": points, "hit": hits, "transfers": len(incoming), "chip": chip,
                        "free_after": free, "bank": bank / 10, "projected": round(chosen.net_xp, 2),
                        "captain": chosen.captain.web_name, "captain_points": captain})
-        logger.info("%s GW%s: %s pts (%s transfers, -%s) captain %s %s, bank %.1f", data.season, gw, points,
-                    len(incoming), hits, chosen.captain.web_name, captain, bank / 10)
+        logger.info("%s GW%s: %s pts (%s transfers, -%s%s) captain %s %s, bank %.1f", data.season, gw, points,
+                    len(incoming), hits, f", {chip.upper()}" if chip else "", chosen.captain.web_name, captain, bank / 10)
     return {"season": data.season, "source": source, "start_gw": start_gw, "end_gw": end_gw,
             "total_points": sum(r["points"] for r in rounds), "hits": sum(r["hit"] for r in rounds),
             "transfers": sum(r["transfers"] for r in rounds),
             "captain_points": sum(r["captain_points"] for r in rounds),
+            "chips": [[r["chip"], r["gameweek"], r["points"]] for r in rounds if r["chip"]],
             "seconds": round(time.monotonic() - started), "rounds": rounds}
 
 
@@ -263,10 +345,28 @@ GRID = {
     "bench weight 0.25": {"BENCH_WEIGHT_FACTOR": "0.25"},
     "no multi-week plan": {"MULTI_PERIOD_PLAN": "false"},
 }
+# Chip settings: each line changes one threshold from the live values.
+CHIP_GRID = {
+    "live defaults": {},
+    "no chips": {"ENABLE_AUTO_CHIPS": "false"},
+    "wildcard gain 12": {"WILDCARD_MIN_XP_GAIN": "12"},
+    "wildcard gain 25": {"WILDCARD_MIN_XP_GAIN": "25"},
+    "free hit gain 10": {"FREE_HIT_MIN_XP_GAIN": "10"},
+    "free hit gain 20": {"FREE_HIT_MIN_XP_GAIN": "20"},
+    "bench boost 12": {"BENCH_BOOST_MIN_BENCH_XP": "12"},
+    "bench boost 20": {"BENCH_BOOST_MIN_BENCH_XP": "20"},
+    "triple captain 9": {"TRIPLE_CAPTAIN_MIN_XP": "9"},
+    "triple captain 14": {"TRIPLE_CAPTAIN_MIN_XP": "14"},
+}
+GRIDS = {"settings": GRID, "chips": CHIP_GRID}
 # Live solver settings that are not in the environment of a fresh process.
 LIVE_ENV = {"DECAY_FACTOR": "0.85", "HORIZON_LENGTH": "3", "BENCH_WEIGHT_FACTOR": "0.10",
             "HIT_MIN_NET_XP_GAIN": "5.0", "ROLLING_BONUS_XP": "1.5", "FPL_MAX_HIT_POINTS": "0",
-            "MULTI_PERIOD_PLAN": "true", "MULTI_PERIOD_TIME_LIMIT": "30"}
+            "MULTI_PERIOD_PLAN": "true", "MULTI_PERIOD_TIME_LIMIT": "30",
+            "ENABLE_AUTO_CHIPS": "true", "WILDCARD_MIN_XP_GAIN": "18.0", "FREE_HIT_MIN_XP_GAIN": "14.0",
+            "BENCH_BOOST_MIN_BENCH_XP": "16.0", "TRIPLE_CAPTAIN_MIN_XP": "11.5",
+            "TARGET_WILDCARD_GW": "", "TARGET_FREE_HIT_GW": "", "TARGET_BENCH_BOOST_GW": "",
+            "TARGET_TRIPLE_CAPTAIN_GW": ""}
 
 
 def _run_one(args):
@@ -276,12 +376,15 @@ def _run_one(args):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     settings = dict(settings)
     source = settings.pop("source", "model")
-    os.environ.update({**LIVE_ENV, **settings, "STATE_DIR": str(state_dir)})
+    env = {**LIVE_ENV, **settings}
+    os.environ.update({**env, "STATE_DIR": str(state_dir)})
     path = Path(out_dir) / f"{season}__{name.replace(' ', '_')}.json"
     if path.exists():
-        return json.loads(path.read_text())
+        done = json.loads(path.read_text())
+        if done.get("env") == {**env, "source": source}:  # reuse only an identical configuration
+            return done
     result = simulate(SeasonData(state_dir, season), source=source)
-    result.update(name=name, settings={**settings, "source": source})
+    result.update(name=name, settings={**settings, "source": source}, env={**env, "source": source})
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=1))
     return result
@@ -306,6 +409,7 @@ def main() -> None:
     parser.add_argument("--set", action="append", default=[], help="NAME=VALUE setting (run only)")
     parser.add_argument("--source", default="model", help="next-gameweek forecast: model or ep_next (run only)")
     parser.add_argument("--end-gw", type=int)
+    parser.add_argument("--grid", choices=sorted(GRIDS), default="settings", help="which comparison (grid only)")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--state-dir", type=Path, default=Path(os.getenv("STATE_DIR", "data")))
     parser.add_argument("--out", type=Path, default=Path("logs/simulations"))
@@ -317,12 +421,14 @@ def main() -> None:
             result = simulate(SeasonData(args.state_dir, season), source=args.source, end_gw=args.end_gw)
             print(json.dumps({k: v for k, v in result.items() if k != "rounds"}))
         return
-    jobs = [(name, season, settings, args.state_dir, args.out) for name, settings in GRID.items() for season in seasons]
+    out = args.out if args.grid == "settings" else args.out / args.grid
+    jobs = [(name, season, settings, args.state_dir, out) for name, settings in GRIDS[args.grid].items()
+            for season in seasons]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(_run_one, jobs))
     table = summarize(results)
     print(table.to_string())
-    (args.out / "summary.txt").write_text(table.to_string() + "\n")
+    (out / "summary.txt").write_text(table.to_string() + "\n")
 
 
 if __name__ == "__main__":

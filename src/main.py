@@ -587,6 +587,22 @@ def run_pipeline(
         except Exception as exc:
             logger.warning("Learned model unavailable (%s: %s). Using ep_next.", type(exc).__name__, exc)
 
+    # FPL Review's projections, from the export downloaded by hand each gameweek. Always
+    # loaded when fresh, so replay snapshots can score them; used for picks only when
+    # the replay evidence selects them. Without a fresh export, the points model stands in.
+    review_forecasts, review_note = None, "not loaded"
+    try:
+        from src.engine.fplreview import load_review_forecasts
+
+        review_forecasts, review_note = load_review_forecasts(
+            Path(os.getenv("STATE_DIR", "data")), bootstrap, gw_id, season=season)
+    except Exception as exc:
+        review_note = f"{type(exc).__name__}: {exc}"
+    logger.info("FPL Review projections: %s", review_note if review_forecasts is None else f"loaded ({review_note})")
+    if next_gw_source == "fplreview" and review_forecasts is None:
+        logger.warning("FPL Review is the selected forecast but has no fresh export; using the points model.")
+        next_gw_source = "model"
+
     # 3. Enrich player metrics with xP, underlying stats, and market odds
     logger.info("Computing expected points (xP), underlying form, FDR weighting, and market implied odds...")
     players_df = calculate_player_metrics(
@@ -598,6 +614,7 @@ def run_pipeline(
         schedule_complete=schedule_complete,
         model_forecasts=model_forecasts,
         learned_forecasts=learned_forecasts,
+        review_forecasts=review_forecasts,
         next_gw_source=next_gw_source,
     )
 
@@ -1246,6 +1263,7 @@ def run_daemon(client: FPLClient):
     post_scanned_gameweeks: Set[int] = set()
     last_auth_keepalive: float = 0.0
     auth_alert_sent = False
+    review_reminders: Set[tuple] = set()
 
     while True:
         try:
@@ -1289,6 +1307,17 @@ def run_daemon(client: FPLClient):
                 f"[DAEMON] GW{gw_id} Deadline: {deadline_str} | Time Remaining: {delta_minutes:.1f} mins "
                 f"| Pre-Executed: {gw_id in executed_gameweeks} | Post-Scanned: {gw_id in post_scanned_gameweeks}"
             )
+
+            # Ask for a fresh FPL Review export a day and a few hours before the deadline.
+            try:
+                from src.engine.fplreview import reminder_due
+
+                reminder = reminder_due(Path(os.getenv("STATE_DIR", "data")), gw_id,
+                                        delta_minutes / 60, review_reminders)
+                if reminder:
+                    TelegramNotifier().send_message(reminder)
+            except Exception as exc:
+                logger.warning("FPL Review reminder failed (%s: %s)", type(exc).__name__, exc)
 
             # Trigger T-90m Pre-Deadline Execution
             if 0 < delta_minutes <= 90 and gw_id not in executed_gameweeks:

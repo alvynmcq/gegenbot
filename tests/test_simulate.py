@@ -15,3 +15,19 @@ def test_summary_compares_every_config_with_live_defaults():
                                             ("hit cap 4", "a", 2030), ("hit cap 4", "b", 2090))]
     table = summarize(results)
     assert table.loc["hit cap 4", "vs live"] == 20 and table.index[0] == "hit cap 4"
+
+
+def test_chip_inventory_follows_each_seasons_rules():
+    from src.chips import available_chips
+    from src.simulate import chip_inventory, play_chip
+
+    old = chip_inventory("2024-25")
+    assert sorted(c["name"] for c in old) == ["3xc", "bboost", "freehit", "wildcard", "wildcard"]
+    new = chip_inventory("2025-26")
+    assert len(new) == 8 and available_chips(5, new) == ["3xc", "bboost", "freehit", "wildcard"]
+    play_chip(new, "3xc", 5)
+    assert "3xc" not in available_chips(19, new) and "3xc" in available_chips(20, new)
+    play_chip(old, "wildcard", 5)
+    assert "wildcard" not in available_chips(19, old) and "wildcard" in available_chips(25, old)
+    play_chip(old, "bboost", 30)
+    assert "bboost" not in available_chips(31, old)

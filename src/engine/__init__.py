@@ -2,7 +2,7 @@
 
 from .metrics import calculate_player_metrics
 from .optimizer import FPLOptimizer, OptimizationResult, CandidateSquad, PlayerPick
-from .fplreview import FPLReviewFetcher, fetch_fplreview_projections, map_fplreview_to_elements
+from src.data_fetcher import FPLReviewFetcher, fetch_fplreview_projections, map_fplreview_to_elements
 
 __all__ = [
     "calculate_player_metrics",
