@@ -10,7 +10,7 @@ import pytest
 
 from src.engine import points_model as pm
 from src.learning import data
-from src.learning.features import FEATURES, build_week, season_frame, training_roster
+from src.learning.features import FEATURES, build_week, live_roster, season_frame, training_roster
 from src.learning.loop import decide, pooled_rmse
 from src.learning.store import Store
 
@@ -134,3 +134,16 @@ def test_core_insights_rows_become_facts_for_the_next_gameweek(tmp_path):
     assert data.core_insights_facts(tmp_path, "2024-25").empty
     # Available with a stored 0 is the archive's blank, not "ruled out".
     assert data.availability("a", 0) == 100 and data.availability("i", 0) == 0 and data.availability("d", 50) == 50
+
+
+def test_fpl_review_archive_becomes_facts_for_its_own_gameweek(tmp_path):
+    folder = tmp_path / "fplreview" / "archive" / "2026-2027"
+    folder.mkdir(parents=True)
+    (folder / "gw15.csv").write_text("Pos,ID,Name,BV,SV,Team,15_xMins,15_Pts,16_xMins,16_Pts\n"
+                                     "FWD,7,A,8,8,X,88,5.5,80,4.0\n")
+    facts = data.review_facts(tmp_path, "2026-2027")
+    row = facts.iloc[0]
+    assert (row["element"], row["gw"], row["review_xp"], row["review_xmins"]) == (7, 15, 5.5, 88)
+    assert data.review_facts(tmp_path, "2025-2026").empty
+    roster = live_roster({"elements": [{"id": 7, "element_type": 4, "team": 1, "status": "a"}]}, {7: (5.5, 88)})
+    assert (roster.iloc[0]["review_xp"], roster.iloc[0]["review_xmins"]) == (5.5, 88)

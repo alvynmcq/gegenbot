@@ -19,7 +19,7 @@ from src.learning.data import STATUS_CODES, availability
 FIRST_TRAINING_GW = 2  # the points-model features need one finished week
 ROSTER_COLUMNS = ("element", "element_type", "team_id", "ep_next", "price", "chance_of_playing",
                   "penalties_order", "corners_order", "direct_freekicks_order",
-                  "status_code", "selected_by", "net_transfers")
+                  "status_code", "selected_by", "net_transfers", "review_xp", "review_xmins")
 FEATURES = (
     "element_type", "gw", "price", "ep_next", "chance_of_playing",
     "penalties_order", "corners_order", "direct_freekicks_order",
@@ -28,6 +28,8 @@ FEATURES = (
     "mins_last1", "mins_avg3", "mins_avg6", "starts_avg3", "played_share6",
     "pts_last1", "form4", "ppg", "season_minutes",
     "status_code", "selected_by", "net_transfers",
+    # Missing (NaN) before FPL Review exports were archived; LightGBM learns from the rest.
+    "review_xp", "review_xmins",
 )
 
 
@@ -114,7 +116,7 @@ def training_roster(history: pd.DataFrame, gw: int) -> pd.DataFrame:
         "price": week["price"].combine_first(week["element"].map(previous_value)).values,
         **{c: week[c].values for c in ("chance_of_playing", "penalties_order", "corners_order",
                                        "direct_freekicks_order", "status_code", "selected_by",
-                                       "net_transfers")},
+                                       "net_transfers", "review_xp", "review_xmins")},
     })
     return roster
 
@@ -137,8 +139,12 @@ def season_frame(season: Dict[str, Any], config: pm.ModelConfig,
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def live_roster(bootstrap: Dict[str, Any]) -> pd.DataFrame:
-    """The same roster facts, read from bootstrap-static before the deadline."""
+def live_roster(bootstrap: Dict[str, Any], review: Optional[Dict[int, tuple]] = None) -> pd.DataFrame:
+    """The same roster facts, read from bootstrap-static before the deadline.
+
+    ``review`` is FPL Review's (points, minutes) for the gameweek, from a fresh export.
+    """
+    review = review or {}
     def number(value):
         try:
             return float(value)
@@ -155,5 +161,7 @@ def live_roster(bootstrap: Dict[str, Any]) -> pd.DataFrame:
         "status_code": STATUS_CODES.get(e.get("status"), np.nan),
         "selected_by": number(e.get("selected_by_percent")),
         "net_transfers": number(e.get("transfers_in_event")) - number(e.get("transfers_out_event")),
+        "review_xp": number(review.get(e["id"], (None, None))[0]),
+        "review_xmins": number(review.get(e["id"], (None, None))[1]),
     } for e in bootstrap.get("elements", []) if e.get("element_type") in (1, 2, 3, 4) and e.get("team")]
     return pd.DataFrame(rows, columns=list(ROSTER_COLUMNS))

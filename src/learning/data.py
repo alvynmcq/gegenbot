@@ -45,7 +45,9 @@ PAST_SEASONS = ("2023-24", "2024-25", "2025-26")
 VAASTAV_FILES = ("gws/merged_gw.csv", "teams.csv", "fixtures.csv")
 POSITIONS = {"GK": 1, "GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}
 KNOWN_COLUMNS = ("price", "chance_of_playing", "penalties_order", "corners_order", "direct_freekicks_order",
-                 "status_code", "selected_by", "net_transfers")
+                 "status_code", "selected_by", "net_transfers",
+                 # FPL Review's pre-deadline points and minutes, from its archived exports (2026-27 GW15 on).
+                 "review_xp", "review_xmins")
 CORE_INSIGHTS = "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data"
 CORE_INSIGHTS_PATHS = ("{season}/playerstats.csv", "{season}/playerstats/playerstats.csv")
 # FPL status codes: available, doubtful, injured, suspended, unavailable (left), not in squad.
@@ -204,7 +206,26 @@ def core_insights_facts(root: Optional[Path], season: str) -> pd.DataFrame:
         "selected_by": number("selected_by_percent"),
         "net_transfers": number("transfers_in_event") - number("transfers_out_event"),
     })
-    return facts.drop_duplicates(["element", "gw"], keep="last")[columns]
+    return facts.drop_duplicates(["element", "gw"], keep="last").reindex(columns=columns)
+
+
+def review_facts(state_dir: Optional[Path], season: str) -> pd.DataFrame:
+    """FPL Review's forecast for each gameweek from the export archived before its deadline."""
+    from src.engine.fplreview import MINUTES_COLUMN, POINTS_COLUMN, export_dir, parse_export
+
+    columns = ["element", "gw", "ep", *KNOWN_COLUMNS]
+    rows = []
+    folder = export_dir(Path(state_dir)) / "archive" / season if state_dir else None
+    for path in sorted(folder.glob("gw*.csv")) if folder and folder.is_dir() else []:
+        gw = int(path.stem[2:])
+        try:
+            points, minutes = parse_export(path, POINTS_COLUMN), parse_export(path, MINUTES_COLUMN)
+        except Exception as exc:
+            logger.warning("Ignoring unreadable FPL Review archive %s (%s)", path, type(exc).__name__)
+            continue
+        rows += [{"element": pid, "gw": gw, "review_xp": by_gw.get(gw),
+                  "review_xmins": minutes.get(pid, {}).get(gw)} for pid, by_gw in points.items()]
+    return pd.DataFrame(rows).reindex(columns=columns) if rows else pd.DataFrame(columns=columns)
 
 
 def _fill_known(history: pd.DataFrame, facts: pd.DataFrame, prefer_facts: bool) -> pd.DataFrame:
@@ -264,6 +285,7 @@ def current_season(season: str, bootstrap: Dict[str, Any], fixtures: List[dict],
         history = history.drop(columns=[c for c in history if c.endswith("_snap")])
     # Our own frozen snapshots win; FPL-Core-Insights fills the weeks they miss.
     history = _fill_known(history, core_insights_facts(insights_root, season), prefer_facts=False)
+    history = _fill_known(history, review_facts(state_dir, season), prefer_facts=True)
     return {"name": season, "history": history[list(COLUMNS)],
             "fixtures": [{"event": f["event"], "team_h": f["team_h"], "team_a": f["team_a"]}
                          for f in fixtures if isinstance(f.get("event"), int)]}

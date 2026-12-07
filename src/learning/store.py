@@ -89,6 +89,15 @@ class Store:
         return removed
 
 
+def _review(bootstrap: Dict[str, Any], gameweek: int, state_dir: Path) -> Dict[int, tuple]:
+    """FPL Review's (points, minutes) for ``gameweek`` from a fresh export, else nothing."""
+    from src.engine.fplreview import load_review_forecasts, load_review_minutes
+
+    points, _ = load_review_forecasts(Path(state_dir), bootstrap, gameweek)
+    minutes = load_review_minutes(Path(state_dir), gameweek) or {}
+    return {pid: (by_gw.get(gameweek), minutes.get(pid, {}).get(gameweek)) for pid, by_gw in (points or {}).items()}
+
+
 def predict_next(bootstrap: Dict[str, Any], fixtures: List[dict], gameweek: int, state_dir: Path,
                  models_dir: Path) -> Optional[Dict[int, float]]:
     """Champion forecasts for ``gameweek``, or None when there is no champion yet."""
@@ -97,7 +106,8 @@ def predict_next(bootstrap: Dict[str, Any], fixtures: List[dict], gameweek: int,
         return None
     season = forecast_season(bootstrap.get("events", []))
     history = event_live_history(bootstrap, Path(state_dir) / "event_live" / season)
-    features = build_week(history, fixtures, gameweek, live_roster(bootstrap), model.pm_config)
+    features = build_week(history, fixtures, gameweek, live_roster(bootstrap, _review(bootstrap, gameweek, state_dir)),
+                          model.pm_config)
     if features.empty:
         return None
     return {int(pid): round(float(xp), 3) for pid, xp in zip(features["element"], model.predict(features))}

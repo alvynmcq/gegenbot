@@ -401,6 +401,11 @@ scp ~/Downloads/fplreview*.csv <user>@<pi>:~/gegenbot/data/fplreview/   # from a
   model alone: much of the gap is minutes, where the points model's shrinkage toward
   a squad-player prior underrates nailed starters. Neither is on trial; each must
   qualify on 4 scored weeks.
+- The learned model takes FPL Review's points and minutes for the gameweek as two
+  more inputs (`review_xp`, `review_xmins`): from the archive in training, from the
+  fresh export live. They are missing (NaN) for every week before the first export,
+  so they carry little weight until enough archived weeks build up; the
+  champion/challenger loop decides when they help.
 - The daemon sends a Telegram reminder 24 hours and again 4 hours before a deadline
   while no fresh export is in the folder. Downloads are by hand: Gegenbot does not
   log in to FPL Review.
