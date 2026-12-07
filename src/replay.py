@@ -68,6 +68,8 @@ def freeze_forecasts(players, bootstrap):
             "learned": _number(getattr(row, "learned_xp", None)),
             "blend": _number(getattr(row, "blend_xp", None)),
             "fplreview": _number(getattr(row, "review_xp", None)),
+            "review_blend": _number(getattr(row, "review_blend_xp", None)),
+            "hybrid": _number(getattr(row, "hybrid_xp", None)),
         }
         # Pre-deadline facts the historical archives lack, kept as training features.
         forecasts[str(row.id)]["known"] = {
@@ -394,7 +396,8 @@ def score_replay(snapshots, outcomes, trial=()):
     }
 
 
-CAPTAIN_SOURCES = ("gegenbot", "official_ep_next", "points_model", "learned", "blend", "fplreview")
+CAPTAIN_SOURCES = ("gegenbot", "official_ep_next", "points_model", "learned", "blend", "fplreview",
+                   "review_blend", "hybrid")
 TRANSFER_WEEKS = 3
 
 
@@ -484,7 +487,7 @@ def _transfer_summary(rows):
 
 
 TOP_PLAYERS = 20
-CHALLENGER_SOURCES = ("points_model", "learned", "blend", "fplreview")
+CHALLENGER_SOURCES = ("points_model", "learned", "blend", "fplreview", "review_blend", "hybrid")
 SELECT_GAMEWEEKS = 4
 
 
@@ -516,7 +519,10 @@ def _source_summary(weeks):
     }
 
 
-SOURCE_SETTING = {"points_model": "model", "learned": "learned", "blend": "blend", "fplreview": "fplreview"}
+SOURCE_SETTING = {"points_model": "model", "learned": "learned", "blend": "blend", "fplreview": "fplreview",
+                  "review_blend": "review_blend", "hybrid": "hybrid"}
+# Forecasts that need a fresh FPL Review export; ``fallback`` excludes them.
+REVIEW_SOURCES = ("fplreview", "review_blend", "hybrid")
 # Trusted outside sources start in use, on trial, until their first SELECT_GAMEWEEKS live
 # gameweeks are scored; then they must qualify like any other forecast.
 TRIAL_SOURCES = ("fplreview",)
@@ -549,7 +555,7 @@ def choose_next_gw_source(source_weeks, trial=()):
             verdicts[source] = f"beats ep_next ({detail})"
             if best is None or gap > best[1]:
                 best = (source, gap)
-            if source not in TRIAL_SOURCES and (best_own is None or gap > best_own[1]):
+            if source not in REVIEW_SOURCES and (best_own is None or gap > best_own[1]):
                 best_own = (source, gap)
         else:
             verdicts[source] = f"does not beat ep_next ({detail})"

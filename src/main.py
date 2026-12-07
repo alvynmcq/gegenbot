@@ -22,7 +22,7 @@ from src.engine.horizon import add_horizon_candidate
 from src.api.auth import FPLAuth
 from src.api.client import FPLClient
 from src.state import atomic_write_json
-from src.replay import capture_snapshot, read_next_gw_source, refresh_report
+from src.replay import REVIEW_SOURCES, capture_snapshot, read_next_gw_source, refresh_report
 from src.execution import build_plan, execute_plan, execution_path, planning_snapshot
 from src.chips import available_chips
 from src.data_fetcher import (
@@ -544,6 +544,7 @@ def run_pipeline(
 
     # Gegenbot's own fixture-level points model, built from finalized gameweek feeds.
     model_forecasts = None
+    hybrid_forecasts = None
     if season and schedule_complete and os.getenv("POINTS_MODEL_ENABLED", "true").lower() in ("true", "1", "yes"):
         try:
             from src.engine import points_model
@@ -558,6 +559,17 @@ def run_pipeline(
                     config=points_model.active_config(Path(os.getenv("STATE_DIR", "data")) / "model_config"),
                 )
                 logger.info("Points model built from %d finalized gameweeks.", history["gw"].nunique())
+                from src.engine.fplreview import load_review_minutes
+
+                review_minutes = load_review_minutes(Path(os.getenv("STATE_DIR", "data")), gw_id)
+                if review_minutes:
+                    # The points model's scoring rates with FPL Review's expected minutes.
+                    hybrid_forecasts = points_model.forecast_hybrid(
+                        bootstrap, history, fixtures, gw_id, max(1, int(os.getenv("HORIZON_LENGTH", "3"))),
+                        review_minutes,
+                        config=points_model.active_config(Path(os.getenv("STATE_DIR", "data")) / "model_config"),
+                    )
+                    logger.info("Minutes hybrid forecast %d players.", len(hybrid_forecasts))
         except Exception as exc:
             logger.warning("Points model unavailable (%s: %s). Using form/PPG heuristic.",
                            type(exc).__name__, exc)
@@ -601,8 +613,10 @@ def run_pipeline(
     except Exception as exc:
         review_note = f"{type(exc).__name__}: {exc}"
     logger.info("FPL Review projections: %s", review_note if review_forecasts is None else f"loaded ({review_note})")
-    if next_gw_source == "fplreview" and review_forecasts is None:
-        logger.warning("FPL Review is the selected forecast but has no fresh export; using %s.", source_fallback)
+    if next_gw_source in REVIEW_SOURCES and (review_forecasts is None
+                                             or (next_gw_source == "hybrid" and hybrid_forecasts is None)):
+        logger.warning("%s is the selected forecast but has no fresh FPL Review input; using %s.",
+                       next_gw_source, source_fallback)
         next_gw_source = source_fallback
 
     # 3. Enrich player metrics with xP, underlying stats, and market odds
@@ -617,6 +631,7 @@ def run_pipeline(
         model_forecasts=model_forecasts,
         learned_forecasts=learned_forecasts,
         review_forecasts=review_forecasts,
+        hybrid_forecasts=hybrid_forecasts,
         next_gw_source=next_gw_source,
     )
 

@@ -393,6 +393,14 @@ scp ~/Downloads/fplreview*.csv <user>@<pi>:~/gegenbot/data/fplreview/   # from a
 - When selected, its forecasts are used for every gameweek they cover, not just
   the next. If it is selected but there is no fresh export that week, the best
   of Gegenbot's own forecasts on the evidence (`fallback`) stands in.
+- Two more candidates are built from each export and scored the same way:
+  `review_blend`, the mean of FPL Review and the points model, and `hybrid`, the
+  points model's scoring rates with FPL Review's expected minutes (`xMins`; the
+  chances of appearing and of playing 60 minutes scale with them). On GW15 of
+  2026-27 the hybrid correlated 0.98 with FPL Review against 0.92 for the points
+  model alone: much of the gap is minutes, where the points model's shrinkage toward
+  a squad-player prior underrates nailed starters. Neither is on trial; each must
+  qualify on 4 scored weeks.
 - The daemon sends a Telegram reminder 24 hours and again 4 hours before a deadline
   while no fresh export is in the folder. Downloads are by hand: Gegenbot does not
   log in to FPL Review.

@@ -149,6 +149,7 @@ def calculate_player_metrics(
     learned_forecasts: Optional[Dict[int, float]] = None,
     next_gw_source: Optional[str] = None,
     review_forecasts: Optional[Dict[int, Dict[int, float]]] = None,
+    hybrid_forecasts: Optional[Dict[int, Dict[int, float]]] = None,
 ) -> pd.DataFrame:
     """
     Process raw FPL bootstrap data, fixtures, optional external FPL Review projections,
@@ -162,7 +163,9 @@ def calculate_player_metrics(
     ``"blend"`` uses the mean of the learned and points model forecasts.
     ``review_forecasts`` are FPL Review's projections per player per gameweek
     (``src.engine.fplreview``); with ``"fplreview"`` they are used for every
-    gameweek they cover, not just the next.
+    gameweek they cover, not just the next. ``"review_blend"`` is the mean of FPL
+    Review and the points model; ``hybrid_forecasts`` (source ``"hybrid"``) are the
+    points model's scoring rates with FPL Review's expected minutes.
     ``next_gw_source`` defaults to ``FORECAST_NEXT_GW_SOURCE``; the pipeline resolves
     ``auto`` from the replay report (``src.replay.choose_next_gw_source``).
     """
@@ -348,6 +351,9 @@ def calculate_player_metrics(
         learned_xp = _number((learned_forecasts or {}).get(player_id), None)
         review_by_event = (review_forecasts or {}).get(player_id)
         review_xp = review_by_event.get(current_event) if review_by_event else None
+        hybrid_by_event = (hybrid_forecasts or {}).get(player_id)
+        hybrid_xp = hybrid_by_event.get(current_event) if hybrid_by_event else None
+        review_blend_xp = None
         model_xp = None
         for offset in range(horizon):
             event = current_event + offset
@@ -378,6 +384,14 @@ def calculate_player_metrics(
                 published, source = blend_forecast(learned_xp, model_xp), "blend_model"
             if next_gw_source == "fplreview" and review_by_event and event in review_by_event:
                 published, source = review_by_event[event], "fplreview"
+            review_blend = (blend_forecast(review_by_event[event], heuristic)
+                            if review_by_event and event in review_by_event and model_by_event is not None else None)
+            if offset == 0:
+                review_blend_xp = review_blend
+            if next_gw_source == "review_blend" and review_blend is not None:
+                published, source = review_blend, "review_blend"
+            if next_gw_source == "hybrid" and hybrid_by_event and event in hybrid_by_event:
+                published, source = hybrid_by_event[event], "hybrid"
             prefer_model = model_by_event is not None and next_gw_source == "model"
             if offset == 0 and published is None and not prefer_model:
                 published = fplreview_val
@@ -480,6 +494,8 @@ def calculate_player_metrics(
             "blend_xp": (blend_forecast(learned_xp, model_xp)
                          if learned_xp is not None and model_xp is not None else None),
             "review_xp": round(review_xp, 2) if review_xp is not None else None,
+            "review_blend_xp": review_blend_xp,
+            "hybrid_xp": round(hybrid_xp, 2) if hybrid_xp is not None else None,
             "price_momentum": price_momentum,
             "rolling_xgi_90": rolling_xgi_90,
             "rolling_xgc_90": rolling_xgc_90,

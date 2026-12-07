@@ -96,3 +96,27 @@ def test_fplreview_is_used_on_trial_until_its_weeks_are_scored_then_must_qualify
     winning = [week(gw, 2.0, 7.5) for gw in range(15, 19)]
     choice = choose_next_gw_source({"points_model": model, "fplreview": winning}, trial=("fplreview",))
     assert (choice["source"], choice["fallback"]) == ("fplreview", "model")
+
+
+def test_minutes_hybrid_keeps_scoring_rates_and_takes_the_minutes():
+    import pytest
+
+    from src.engine import points_model as pm
+    from tests.test_points_model import _row
+
+    import pandas as pd
+    history = pd.DataFrame([_row(10, gw, 4, 1, xg=0.7, xa=0.1) for gw in range(1, 9)]
+                           + [_row(12, gw, 3, 1, minutes=0) for gw in range(1, 9)]
+                           + [_row(20, gw, 1, 2, xgc=1.5, saves=3) for gw in range(1, 9)])
+    bootstrap = {"elements": [{"id": 10, "element_type": 4, "team": 1}, {"id": 12, "element_type": 3, "team": 1},
+                              {"id": 20, "element_type": 1, "team": 2}]}
+    fixtures = [{"event": 9, "team_h": 1, "team_a": 2}, {"event": 10, "team_h": 1, "team_a": 2},
+                {"event": 10, "team_h": 2, "team_a": 1}]
+    plain = pm.forecast_players(bootstrap, history, fixtures, 9, 2)
+    minutes = {10: {9: 90.0, 10: 180.0}, 12: {9: 90.0, 10: 0.0}}
+    hybrid = pm.forecast_hybrid(bootstrap, history, fixtures, 9, 2, minutes)
+    assert set(hybrid) == {10, 12}  # only players FPL Review lists
+    # Our model shrinks minutes toward a squad-player prior; 90 from FPL Review lifts a starter a little.
+    assert plain[10][9] < hybrid[10][9] < plain[10][9] * 1.3
+    assert hybrid[10][10] == pytest.approx(2 * hybrid[10][9], rel=0.25)  # 180 minutes over a double
+    assert hybrid[12][9] > plain[12][9] + 1 and hybrid[12][10] == 0.0  # the minutes decide

@@ -21,6 +21,7 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 POINTS_COLUMN = re.compile(r"^(\d+)_Pts$")
+MINUTES_COLUMN = re.compile(r"^(\d+)_xMins$")
 MIN_COVERAGE = 0.9  # share of FPL's players the export must name
 
 
@@ -33,14 +34,15 @@ def latest_export(state_dir: Path) -> Optional[Path]:
     return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
 
-def parse_export(path: Path) -> Dict[int, Dict[int, float]]:
-    """``{element id: {gameweek: expected points}}`` from one export."""
+def parse_export(path: Path, pattern: re.Pattern = POINTS_COLUMN) -> Dict[int, Dict[int, float]]:
+    """``{element id: {gameweek: value}}`` from one export: expected points, or with
+    ``MINUTES_COLUMN`` expected minutes (a gameweek total, over both games of a double)."""
     frame = pd.read_csv(path)
     if "ID" not in frame.columns:
         raise ValueError(f"{path.name} has no ID column")
-    weeks = {int(m.group(1)): column for column in frame.columns if (m := POINTS_COLUMN.match(column))}
+    weeks = {int(m.group(1)): column for column in frame.columns if (m := pattern.match(column))}
     if not weeks:
-        raise ValueError(f"{path.name} has no <gw>_Pts columns")
+        raise ValueError(f"{path.name} has no {pattern.pattern} columns")
     forecasts = {}
     for row in frame.to_dict("records"):
         pid = pd.to_numeric(row["ID"], errors="coerce")
@@ -83,6 +85,17 @@ def reminder_due(state_dir: Path, gameweek: int, hours_left: float, sent: set) -
             f"About {hours_left:.0f}h to the deadline and no fresh projections yet. Download the "
             f"Massive Data Planner CSV and copy it to `gegenbot/data/fplreview/`. Without it "
             f"Gegenbot uses its own forecasts this week.")
+
+
+def load_review_minutes(state_dir: Path, gameweek: int) -> Optional[Dict[int, Dict[int, float]]]:
+    """Expected minutes from the newest export when it is fresh for ``gameweek``."""
+    path = latest_export(state_dir)
+    if path is None or export_first_gameweek(state_dir) != gameweek:
+        return None
+    try:
+        return parse_export(path, MINUTES_COLUMN)
+    except Exception:
+        return None
 
 
 def load_review_forecasts(state_dir: Path, bootstrap: Dict[str, Any], gameweek: int,

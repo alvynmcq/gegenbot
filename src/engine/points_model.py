@@ -176,8 +176,12 @@ def fit(history: pd.DataFrame, target_gw: int, config: ModelConfig = ModelConfig
 
 def fixture_points(state: ModelState, element: int, opponent: int, is_home: bool,
                    availability: float = 1.0, element_type: Optional[int] = None,
-                   team_id: Optional[int] = None) -> float:
-    """Expected points for one player in one fixture."""
+                   team_id: Optional[int] = None, minutes: Optional[float] = None) -> float:
+    """Expected points for one player in one fixture.
+
+    ``minutes`` replaces the model's expected minutes (e.g. FPL Review's xMins for
+    this fixture); the chances of appearing and of playing 60 minutes scale with it.
+    """
     cfg = state.config
     if element in state.players.index:
         row = state.players.loc[element]
@@ -192,6 +196,9 @@ def fixture_points(state: ModelState, element: int, opponent: int, is_home: bool
         same = state.players.loc[state.players["element_type"] == position]
         rates = {c: float(same[f"{c}_p90"].median()) if not same.empty else 0.0 for c in RATE_COLUMNS}
     p_play, p60, emin = p_play * availability, p60 * availability, emin * availability
+    if minutes is not None:
+        ratio = max(0.0, minutes) / max(emin, 1e-6)
+        p_play, p60, emin = min(1.0, p_play * ratio), min(1.0, p60 * ratio), max(0.0, minutes)
 
     league = state.league_goals
     home = 1 + cfg.home_advantage if is_home else 1 - cfg.home_advantage
@@ -220,11 +227,14 @@ def fixture_points(state: ModelState, element: int, opponent: int, is_home: bool
 
 
 def predict(state: ModelState, players: Iterable[Tuple[int, int, int, float]],
-            fixtures: List[dict], events: Iterable[int]) -> Dict[int, Dict[int, float]]:
+            fixtures: List[dict], events: Iterable[int],
+            minutes: Optional[Dict[int, Dict[int, float]]] = None) -> Dict[int, Dict[int, float]]:
     """Expected points per player per event.
 
     ``players`` yields (element, element_type, team_id, availability);
     ``fixtures`` are FPL fixture dicts with ``event``, ``team_h`` and ``team_a``.
+    With ``minutes`` ({element: {event: gameweek minutes}}), only listed players are
+    forecast, each gameweek's minutes split evenly over its fixtures.
     """
     events = list(events)
     by_team: Dict[Tuple[int, int], List[Tuple[int, bool]]] = {}
@@ -234,12 +244,17 @@ def predict(state: ModelState, players: Iterable[Tuple[int, int, int, float]],
             by_team.setdefault((fixture["team_a"], fixture["event"]), []).append((fixture["team_h"], False))
     out: Dict[int, Dict[int, float]] = {}
     for element, element_type, team_id, availability in players:
-        out[element] = {
-            event: round(sum(fixture_points(state, element, opponent, home, availability,
-                                            element_type, team_id)
-                             for opponent, home in by_team.get((team_id, event), [])), 3)
-            for event in events
-        }
+        if minutes is not None and element not in minutes:
+            continue
+        out[element] = {}
+        for event in events:
+            games = by_team.get((team_id, event), [])
+            if minutes is not None and event not in minutes[element]:
+                continue
+            per_game = minutes[element][event] / len(games) if minutes is not None and games else None
+            out[element][event] = round(sum(fixture_points(state, element, opponent, home, availability,
+                                                           element_type, team_id, per_game)
+                                            for opponent, home in games), 3)
     return out
 
 
@@ -293,3 +308,17 @@ def forecast_players(bootstrap: Dict[str, Any], history: pd.DataFrame, fixtures:
     players = [(e["id"], e["element_type"], e["team"], 1.0) for e in bootstrap.get("elements", [])
                if e.get("element_type") in (1, 2, 3, 4) and e.get("team")]
     return predict(state, players, fixtures, range(target_gw, target_gw + horizon))
+
+
+def forecast_hybrid(bootstrap: Dict[str, Any], history: pd.DataFrame, fixtures: List[dict],
+                    target_gw: int, horizon: int, minutes: Dict[int, Dict[int, float]],
+                    config: ModelConfig = ModelConfig()) -> Dict[int, Dict[int, float]]:
+    """The points model's scoring rates with someone else's expected minutes.
+
+    The minutes already price in availability and rotation, so these forecasts are
+    final, not full-availability like ``forecast_players``.
+    """
+    state = fit(history, target_gw, config)
+    players = [(e["id"], e["element_type"], e["team"], 1.0) for e in bootstrap.get("elements", [])
+               if e.get("element_type") in (1, 2, 3, 4) and e.get("team")]
+    return predict(state, players, fixtures, range(target_gw, target_gw + horizon), minutes=minutes)
