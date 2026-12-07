@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import time
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -200,7 +199,6 @@ def run(state_dir: Path, models_dir: Path, log_path: Path, *, force: bool = Fals
     try:
         bootstrap = _public_json("bootstrap-static")
         latest = max((e["id"] for e in bootstrap["events"] if e.get("finished") and e.get("data_checked")), default=0)
-        _suggest_switch(state_dir, state, log_path)
         if latest == 0:
             return {"decision": "skipped", "reason": "no finalized gameweek this season yet"}
         if not force and state.get("latest_finalized") == latest and state.get("decision") != "deferred":
@@ -258,21 +256,3 @@ def run(state_dir: Path, models_dir: Path, log_path: Path, *, force: bool = Fals
     finally:
         atomic_write_json(state_path, state, mode=0o644)
 
-
-def _suggest_switch(state_dir: Path, state: Dict[str, Any], log_path: Path) -> None:
-    """Point out, once, when the replay report says the learned model beats ep_next live."""
-    if state.get("switch_suggested") or os.getenv("FORECAST_NEXT_GW_SOURCE", "ep_next").lower() == "learned":
-        return
-    try:
-        report = json.loads((Path(state_dir) / "replay" / "report.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    summary = report.get("learned_vs_official") or {}
-    if not summary.get("suggest_switch"):
-        return
-    message = (f"learned model beat ep_next over {summary['gameweeks']} live gameweeks "
-               f"(RMSE {summary['learned_rmse']} vs {summary['official_rmse']}, "
-               f"better in {summary['weeks_learned_better']}); consider FORECAST_NEXT_GW_SOURCE=learned")
-    _log(log_path, f"suggestion: {message}")
-    _telegram(f"📈 *Switch suggestion*\n\nThe {message}.")
-    state["switch_suggested"] = True

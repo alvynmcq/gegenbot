@@ -133,6 +133,7 @@ def calculate_player_metrics(
     *, schedule_complete: bool = False,
     model_forecasts: Optional[Dict[int, Dict[int, float]]] = None,
     learned_forecasts: Optional[Dict[int, float]] = None,
+    next_gw_source: Optional[str] = None,
 ) -> pd.DataFrame:
     """
     Process raw FPL bootstrap data, fixtures, optional external FPL Review projections,
@@ -142,9 +143,11 @@ def calculate_player_metrics(
     points per player per gameweek. When present they replace the form/PPG heuristic,
     and with ``FORECAST_NEXT_GW_SOURCE=model`` they also replace FPL's ep_next.
     ``learned_forecasts`` (from ``src.learning``) are next-gameweek points from the
-    champion model; they replace ep_next only with ``FORECAST_NEXT_GW_SOURCE=learned``.
+    champion model; they replace ep_next unless ``FORECAST_NEXT_GW_SOURCE`` is ``ep_next``
+    or ``model``, or the caller passes ``next_gw_source`` (the live guard does, when the
+    learned model has been losing to ep_next).
     """
-    next_gw_source = os.getenv("FORECAST_NEXT_GW_SOURCE", "ep_next").strip().lower()
+    next_gw_source = (next_gw_source or os.getenv("FORECAST_NEXT_GW_SOURCE", "learned")).strip().lower()
     from src.data_fetcher import map_fplreview_to_elements
     from src.price_tracker import calculate_price_change_targets
     from src.odds_tracker import BookmakerOddsFetcher

@@ -309,9 +309,13 @@ def score_replay(snapshots, outcomes):
         learned_pairs = [row for row in learned_pairs if None not in row]
         if learned_pairs:
             learned_weeks.append({
-                "gameweek": key[1], "samples": len(learned_pairs),
+                "season": key[0], "gameweek": key[1], "samples": len(learned_pairs),
                 "learned_rmse": round(sqrt(mean((l - a) ** 2 for l, _, a in learned_pairs)), 3),
                 "official_rmse": round(sqrt(mean((o - a) ** 2 for _, o, a in learned_pairs)), 3),
+                # Captaincy and transfers turn on the top of the ranking, not the error on
+                # fringe players: mean actual points of each forecast's top players.
+                "learned_top": _top_mean(learned_pairs, 0),
+                "official_top": _top_mean(learned_pairs, 1),
             })
         scores = {name: score_pick(pick, actuals) for name, pick in snapshot["policies"].items()}
         for name, pick in snapshot["policies"].items():
@@ -375,21 +379,55 @@ def score_replay(snapshots, outcomes):
     }
 
 
-LEARNED_SWITCH_GAMEWEEKS = 6
+TOP_PLAYERS = 20
+GUARD_GAMEWEEKS = 3
+# Mean actual points per top player the learned ranking may trail ep_next's by
+# over the guard window before it is benched; a single haul moves this a lot.
+GUARD_TOP_TOLERANCE = 0.5
+
+
+def _top_mean(rows, column):
+    top = sorted(rows, key=lambda row: row[column], reverse=True)[:TOP_PLAYERS]
+    return round(mean(row[-1] for row in top), 3)
+
+
+def _pooled_rmse(weeks, name):
+    samples = sum(w["samples"] for w in weeks)
+    return round(sqrt(sum(w[name] ** 2 * w["samples"] for w in weeks) / samples), 3) if samples else None
 
 
 def _learned_summary(weeks):
     """Learned model vs official ep_next on the same players, one row per live gameweek."""
     wins = sum(w["learned_rmse"] < w["official_rmse"] for w in weeks)
-    samples = sum(w["samples"] for w in weeks)
-    pooled = {name: round(sqrt(sum(w[name] ** 2 * w["samples"] for w in weeks) / samples), 3) if samples else None
-              for name in ("learned_rmse", "official_rmse")}
     return {
-        "gameweeks": len(weeks), "weeks_learned_better": wins, **pooled, "by_gameweek": weeks,
-        # Worth switching FORECAST_NEXT_GW_SOURCE only after enough live weeks of a clear win.
-        "suggest_switch": (len(weeks) >= LEARNED_SWITCH_GAMEWEEKS and pooled["learned_rmse"] < pooled["official_rmse"]
-                           and wins * 3 >= len(weeks) * 2),
+        "gameweeks": len(weeks), "weeks_learned_better": wins,
+        "learned_rmse": _pooled_rmse(weeks, "learned_rmse"), "official_rmse": _pooled_rmse(weeks, "official_rmse"),
+        "by_gameweek": weeks, "guard": learned_guard(weeks),
     }
+
+
+def learned_guard(weeks):
+    """Whether the learned model may drive next-gameweek picks.
+
+    It is used by default. Over the latest ``GUARD_GAMEWEEKS`` live gameweeks it is
+    benched for ep_next if its error is higher, or if its top players scored
+    ``GUARD_TOP_TOLERANCE`` fewer points each than ep_next's top players. Its forecasts
+    keep being frozen while benched, so it comes back once the window favours it again.
+    """
+    window = sorted(weeks, key=lambda w: (w.get("season", ""), w["gameweek"]))[-GUARD_GAMEWEEKS:]
+    if len(window) < GUARD_GAMEWEEKS:
+        return {"use_learned": True, "reason": f"{len(window)} of {GUARD_GAMEWEEKS} live gameweeks scored; "
+                                               "trusting the held-out backtest until then"}
+    learned, official = _pooled_rmse(window, "learned_rmse"), _pooled_rmse(window, "official_rmse")
+    tops = [w for w in window if w.get("learned_top") is not None and w.get("official_top") is not None]
+    top_gap = round(mean(w["learned_top"] - w["official_top"] for w in tops), 3) if tops else 0.0
+    label = "GW" + ",".join(str(w["gameweek"]) for w in window)
+    detail = f"{label}: RMSE {learned} vs ep_next {official}; top-{TOP_PLAYERS} points gap {top_gap:+}"
+    if learned > official:
+        return {"use_learned": False, "reason": f"higher error than ep_next ({detail})"}
+    if top_gap < -GUARD_TOP_TOLERANCE:
+        return {"use_learned": False, "reason": f"ranks the top players worse than ep_next ({detail})"}
+    return {"use_learned": True, "reason": detail}
 
 
 def _solver_settings_summary(rounds):
@@ -549,7 +587,36 @@ def refresh_report(root):
     report = score_replay(snapshots, _read_outcomes(root / "outcomes"))
     report["generated_at"] = datetime.now(timezone.utc).isoformat()
     atomic_write_json(root / "report.json", report)
+    _alert_guard_change(root, report["learned_vs_official"]["guard"])
     return report
+
+
+def read_learned_guard(root):
+    """The guard from the last report; the learned model is allowed when there is none."""
+    try:
+        report = json.loads((Path(root) / "report.json").read_text(encoding="utf-8"))
+        return report["learned_vs_official"]["guard"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"use_learned": True, "reason": "no replay report yet"}
+
+
+def _alert_guard_change(root, guard):
+    path = Path(root) / "guard_state.json"
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8")).get("use_learned")
+    except (OSError, ValueError, AttributeError):
+        previous = True
+    if previous == guard["use_learned"]:
+        return
+    atomic_write_json(path, {"use_learned": guard["use_learned"], "changed_at": datetime.now(timezone.utc).isoformat()})
+    try:
+        from src.notifier.telegram import TelegramNotifier
+
+        TelegramNotifier().send_message(
+            ("📈 *Learned forecast back in use*\n\n" if guard["use_learned"] else
+             "🛑 *Learned forecast benched; using ep\\_next*\n\n") + guard["reason"].replace("_", "\\_"))
+    except Exception:
+        pass
 
 
 def main():

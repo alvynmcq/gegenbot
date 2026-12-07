@@ -127,7 +127,7 @@ THE_ODDS_API_KEY=your_optional_odds_api_key
 DECAY_FACTOR=0.85                # Horizon Decay Factor (gamma)
 HORIZON_LENGTH=3                 # Lookahead horizon in Gameweeks (1 to 5)
 POINTS_MODEL_ENABLED=true        # Build Gegenbot's own fixture-level points model
-FORECAST_NEXT_GW_SOURCE=ep_next  # ep_next (default) or model, for the next gameweek only
+FORECAST_NEXT_GW_SOURCE=learned  # learned (default), ep_next or model, for the next gameweek only
 HEAD_TO_HEAD_RISK=true           # Price risk against the target rival (false = fixed mode weights)
 MULTI_PERIOD_PLAN=true           # Add a multi-week transfer MILP plan as a candidate
 MULTI_PERIOD_TIME_LIMIT=30       # Seconds the multi-week MILP may run
@@ -326,12 +326,18 @@ python -m src.learning status
 python -m src.learning rollback         # previous champion, or none (ep_next)
 ```
 
-`FORECAST_NEXT_GW_SOURCE=learned` makes the solver use the champion for the next
-gameweek. The default stays `ep_next`. The champion's forecast is always frozen
-in replay snapshots, and `report.json` compares it with `ep_next`
-(`learned_vs_official`). Once it wins over at least 6 live gameweeks, the
-learning run logs a suggestion to switch and sends it to Telegram. If the model
-is missing or fails, the pipeline logs a warning and uses `ep_next`.
+The champion drives the next gameweek by default (`FORECAST_NEXT_GW_SOURCE=learned`;
+`ep_next` or `model` override it). Its forecast is frozen in every replay snapshot,
+and `report.json` compares it with `ep_next` on the same players
+(`learned_vs_official`), including the mean actual points of each one's top 20.
+
+A live guard (`learned_vs_official.guard`) judges the latest 3 scored gameweeks.
+It benches the learned model for `ep_next` if its RMSE is higher, or if its top 20
+scored more than 0.5 points each fewer than `ep_next`'s top 20. Until 3 live
+gameweeks are scored it trusts the held-out backtest. While benched the model keeps
+being frozen and scored, so it returns automatically when the window favours it
+again. Each flip is sent to Telegram once. If the model is missing or fails, the
+pipeline logs a warning and uses `ep_next`.
 
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:

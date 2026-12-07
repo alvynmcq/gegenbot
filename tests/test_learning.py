@@ -110,34 +110,3 @@ def test_rollback_and_pruning_keep_champions(tmp_path):
     assert sorted(removed) == ["2026-12-03", "2026-12-04"]  # champions and the newest 10 stay
     assert store.rollback() == "2026-12-01"
     assert store.rollback() is None and store.current() is None
-
-
-def test_learned_source_is_opt_in(monkeypatch):
-    from src.engine.metrics import calculate_player_metrics
-
-    bootstrap = {"elements": [{"id": 1, "web_name": "A", "element_type": 3, "team": 1, "now_cost": 60,
-                               "form": "3", "points_per_game": "3", "ep_next": "4.0", "status": "a",
-                               "selected_by_percent": "1"}],
-                 "teams": [{"id": 1, "name": "One", "short_name": "ONE"}, {"id": 2, "name": "Two", "short_name": "TWO"}],
-                 "events": [{"id": 5, "is_next": True}]}
-    fixtures = [{"id": 1, "event": 5, "team_h": 1, "team_a": 2, "finished": False,
-                 "team_h_difficulty": 3, "team_a_difficulty": 3}]
-    kwargs = dict(current_event=5, odds_data={}, schedule_complete=True, learned_forecasts={1: 6.5})
-    monkeypatch.setenv("FORECAST_NEXT_GW_SOURCE", "ep_next")
-    row = calculate_player_metrics(bootstrap, fixtures, **kwargs).iloc[0]
-    assert (row["xp"], row["xp_source"], row["learned_xp"]) == (4.0, "fpl_ep_next", 6.5)
-    monkeypatch.setenv("FORECAST_NEXT_GW_SOURCE", "learned")
-    row = calculate_player_metrics(bootstrap, fixtures, **kwargs).iloc[0]
-    assert (row["xp"], row["xp_source"]) == (6.5, "learned_model")
-
-
-def test_replay_suggests_switch_only_after_six_clear_live_weeks():
-    from src.replay import _learned_summary
-
-    week = lambda gw, learned, official: {"gameweek": gw, "samples": 100,
-                                          "learned_rmse": learned, "official_rmse": official}
-    five = [week(gw, 2.0, 2.2) for gw in range(10, 15)]
-    assert _learned_summary(five)["suggest_switch"] is False
-    assert _learned_summary(five + [week(15, 2.0, 2.2)])["suggest_switch"] is True
-    mixed = [week(gw, 2.0, 2.2) for gw in range(10, 13)] + [week(gw, 2.4, 2.2) for gw in range(13, 16)]
-    assert _learned_summary(mixed)["suggest_switch"] is False

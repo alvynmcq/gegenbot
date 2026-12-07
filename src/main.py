@@ -22,7 +22,7 @@ from src.engine.horizon import add_horizon_candidate
 from src.api.auth import FPLAuth
 from src.api.client import FPLClient
 from src.state import atomic_write_json
-from src.replay import capture_snapshot, refresh_report
+from src.replay import capture_snapshot, read_learned_guard, refresh_report
 from src.execution import build_plan, execute_plan, execution_path, planning_snapshot
 from src.chips import available_chips
 from src.data_fetcher import (
@@ -563,9 +563,16 @@ def run_pipeline(
                            type(exc).__name__, exc)
 
     # The learned champion's next-gameweek forecasts. Always computed when a champion
-    # exists, so replay snapshots can score it; used for picks only with
-    # FORECAST_NEXT_GW_SOURCE=learned. Any failure falls back to ep_next.
+    # exists, so replay snapshots can score it; used for picks unless
+    # FORECAST_NEXT_GW_SOURCE says otherwise or the live guard has benched it.
+    # Any failure falls back to ep_next.
     learned_forecasts = None
+    next_gw_source = os.getenv("FORECAST_NEXT_GW_SOURCE", "learned").strip().lower()
+    if next_gw_source == "learned":
+        guard = read_learned_guard(Path(os.getenv("STATE_DIR", "data")) / "replay")
+        if not guard["use_learned"]:
+            logger.warning("Learned forecast benched by the live guard (%s). Using ep_next.", guard["reason"])
+            next_gw_source = "ep_next"
     if season and schedule_complete:
         try:
             from src.learning.store import predict_next
@@ -590,6 +597,7 @@ def run_pipeline(
         schedule_complete=schedule_complete,
         model_forecasts=model_forecasts,
         learned_forecasts=learned_forecasts,
+        next_gw_source=next_gw_source,
     )
 
     optimizer = FPLOptimizer(players_df)
