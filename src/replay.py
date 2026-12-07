@@ -66,6 +66,7 @@ def freeze_forecasts(players, bootstrap):
             "source": getattr(row, "xp_source", None),
             # The learned champion model, frozen even when it is not the primary forecast.
             "learned": _number(getattr(row, "learned_xp", None)),
+            "blend": _number(getattr(row, "blend_xp", None)),
         }
         # Pre-deadline facts the historical archives lack, kept as training features.
         forecasts[str(row.id)]["known"] = {
@@ -392,7 +393,7 @@ def score_replay(snapshots, outcomes):
     }
 
 
-CAPTAIN_SOURCES = ("gegenbot", "official_ep_next", "points_model", "learned")
+CAPTAIN_SOURCES = ("gegenbot", "official_ep_next", "points_model", "learned", "blend")
 TRANSFER_WEEKS = 3
 
 
@@ -482,7 +483,7 @@ def _transfer_summary(rows):
 
 
 TOP_PLAYERS = 20
-CHALLENGER_SOURCES = ("points_model", "learned")
+CHALLENGER_SOURCES = ("points_model", "learned", "blend")
 SELECT_GAMEWEEKS = 4
 
 
@@ -539,7 +540,7 @@ def choose_next_gw_source(source_weeks):
                 best = (source, gap)
         else:
             verdicts[source] = f"does not beat ep_next ({detail})"
-    source = {"points_model": "model", "learned": "learned"}[best[0]] if best else "ep_next"
+    source = {"points_model": "model", "learned": "learned", "blend": "blend"}[best[0]] if best else "ep_next"
     return {"source": source, "verdicts": verdicts}
 
 

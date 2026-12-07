@@ -43,6 +43,15 @@ class Store:
         name = self.current()
         return LearnedModel.load(self.root / name) if name else None
 
+    def champion_recipe(self) -> Optional[str]:
+        name = self.current()
+        if not name:
+            return None
+        try:
+            return json.loads((self.root / name / "meta.json").read_text(encoding="utf-8"))["recipe"]
+        except (OSError, ValueError, KeyError):
+            return None
+
     def new_dir(self, now: datetime) -> Path:
         name, suffix = now.date().isoformat(), 2
         while (self.root / name).exists():

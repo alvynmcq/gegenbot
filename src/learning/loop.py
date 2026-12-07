@@ -112,19 +112,24 @@ def build_dataset(state_dir: Path, bootstrap: Dict[str, Any], fixtures: List[dic
     # Make sure every finished week of this season is cached locally.
     pm.load_event_history(lambda gw: _public_json(f"event/{gw}/live"), bootstrap, max(finalized) + 1,
                           Path(state_dir) / "event_live", season)
-    seasons = [data.load_vaastav_season(vaastav_root, s) for s in data.PAST_SEASONS]
-    seasons.append(data.current_season(season, bootstrap, fixtures, state_dir, vaastav_root))
+    insights_root = Path(state_dir) / "core_insights_history"
+    data.download_core_insights([*data.PAST_SEASONS, current_name], insights_root, refresh=[current_name])
+    seasons = [data.load_vaastav_season(vaastav_root, s, insights_root) for s in data.PAST_SEASONS]
+    seasons.append(data.current_season(season, bootstrap, fixtures, state_dir, vaastav_root, insights_root))
     current = seasons[-1]
     current["history"] = current["history"].loc[current["history"]["gw"].isin(finalized)]
     frame = pd.concat([season_frame(s, config) for s in seasons], ignore_index=True)
     frame["order"] = _order(frame)
     info = {"season": season, "latest_finalized": max(finalized),
             "rows_by_season": frame.groupby("season").size().to_dict(),
+            "availability_coverage": frame.groupby("season")["status_code"].apply(
+                lambda c: round(float(c.notna().mean()), 3)).to_dict(),
             "xp_check": data.xp_agreement(season, state_dir, vaastav_root)}
     return frame, info
 
 
-def evaluate(frame: pd.DataFrame, champion: Optional[LearnedModel], config: pm.ModelConfig) -> Dict[str, Any]:
+def evaluate(frame: pd.DataFrame, champion: Optional[str], config: pm.ModelConfig) -> Dict[str, Any]:
+    """``champion`` is the champion's recipe name: only its recipe is refitted and compared."""
     keys = sorted(frame.loc[frame["gw"] >= MIN_EVAL_GW, "order"].unique())
     if len(keys) < HOLDOUT_WEEKS + VALIDATION_WEEKS:
         raise ValueError(f"Only {len(keys)} evaluable gameweeks")
@@ -141,10 +146,10 @@ def evaluate(frame: pd.DataFrame, champion: Optional[LearnedModel], config: pm.M
 
     train, test = frame.loc[frame["order"] < holdout[0]], frame.loc[hold_rows]
     predictions = {"challenger": LearnedModel.fit(train, recipe, config).predict(test)}
-    same_recipe = champion is not None and champion.recipe_name == recipe
+    same_recipe = champion is not None and champion == recipe
     if champion is not None:
         predictions["champion"] = (predictions["challenger"] if same_recipe else
-                                   LearnedModel.fit(train, champion.recipe_name, config).predict(test))
+                                   LearnedModel.fit(train, champion, config).predict(test))
     challenger = weekly_errors(test, predictions["challenger"])
     champion_weekly = weekly_errors(test, predictions["champion"]) if champion is not None else None
 
@@ -228,12 +233,13 @@ def run(state_dir: Path, models_dir: Path, log_path: Path, *, force: bool = Fals
         started = time.monotonic()
         config = pm.active_config(Path(state_dir) / "model_config")
         frame, info = build_dataset(state_dir, bootstrap, _public_json("fixtures"), config)
-        champion = store.load_champion() if store.current() else None
+        # Only the recipe is needed, so a champion saved before a feature change still counts.
+        champion = store.champion_recipe()
         result = evaluate(frame, champion, config)
         result.update(info, created_at=now.isoformat(), points_model_config=asdict(config))
 
         winner = result["recipe"] if result["decision"] == "promote" else (
-            champion.recipe_name if champion else result["recipe"])
+            champion if champion else result["recipe"])
         challenger_dir = store.new_dir(now)
         final = LearnedModel.fit(frame, result["recipe"], config)
         final.save(challenger_dir, {**result, "role": "challenger", "trained_through": _label(int(frame["order"].max()))})

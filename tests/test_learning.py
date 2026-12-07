@@ -113,3 +113,21 @@ def test_rollback_and_pruning_keep_champions(tmp_path):
     assert sorted(removed) == ["2026-12-03", "2026-12-04"]  # champions and the newest 10 stay
     assert store.rollback() == "2026-12-01"
     assert store.rollback() is None and store.current() is None
+
+
+def test_core_insights_rows_become_facts_for_the_next_gameweek(tmp_path):
+    folder = tmp_path / "2025-2026"
+    folder.mkdir()
+    pd.DataFrame({
+        "id": [7, 7, 8], "gw": [3, 4, 3], "status": ["a", "i", "d"],
+        "chance_of_playing_next_round": [None, None, 75], "ep_next": [5.1, 0.0, 2.0], "now_cost": [80, 80, 45],
+        "penalties_order": [1, 1, None], "corners_and_indirect_freekicks_order": [None] * 3,
+        "direct_freekicks_order": [None] * 3, "selected_by_percent": [30.0, 25.0, 1.0],
+        "transfers_in_event": [100, 0, 5], "transfers_out_event": [10, 900, 0],
+    }).to_csv(folder / "playerstats.csv", index=False)
+    facts = data.core_insights_facts(tmp_path, "2025-26").set_index(["element", "gw"])
+    # The snapshot taken after gameweek 3 describes gameweek 4.
+    assert facts.loc[(7, 4), "ep"] == 5.1 and facts.loc[(7, 4), "chance_of_playing"] == 100
+    assert facts.loc[(7, 5), "chance_of_playing"] == 0 and facts.loc[(7, 5), "status_code"] == 2
+    assert facts.loc[(8, 4), "chance_of_playing"] == 75 and facts.loc[(7, 5), "net_transfers"] == -900
+    assert data.core_insights_facts(tmp_path, "2024-25").empty

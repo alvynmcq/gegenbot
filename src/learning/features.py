@@ -14,10 +14,12 @@ import numpy as np
 import pandas as pd
 
 from src.engine import points_model as pm
+from src.learning.data import STATUS_CODES, availability
 
 FIRST_TRAINING_GW = 2  # the points-model features need one finished week
 ROSTER_COLUMNS = ("element", "element_type", "team_id", "ep_next", "price", "chance_of_playing",
-                  "penalties_order", "corners_order", "direct_freekicks_order")
+                  "penalties_order", "corners_order", "direct_freekicks_order",
+                  "status_code", "selected_by", "net_transfers")
 FEATURES = (
     "element_type", "gw", "price", "ep_next", "chance_of_playing",
     "penalties_order", "corners_order", "direct_freekicks_order",
@@ -25,6 +27,7 @@ FEATURES = (
     "n_fixtures", "home_share", "opp_attack", "opp_defence", "own_attack", "own_defence",
     "mins_last1", "mins_avg3", "mins_avg6", "starts_avg3", "played_share6",
     "pts_last1", "form4", "ppg", "season_minutes",
+    "status_code", "selected_by", "net_transfers",
 )
 
 
@@ -110,7 +113,8 @@ def training_roster(history: pd.DataFrame, gw: int) -> pd.DataFrame:
         # A price frozen at the deadline if we have one, else last week's archived price.
         "price": week["price"].combine_first(week["element"].map(previous_value)).values,
         **{c: week[c].values for c in ("chance_of_playing", "penalties_order", "corners_order",
-                                       "direct_freekicks_order")},
+                                       "direct_freekicks_order", "status_code", "selected_by",
+                                       "net_transfers")},
     })
     return roster
 
@@ -144,9 +148,12 @@ def live_roster(bootstrap: Dict[str, Any]) -> pd.DataFrame:
     rows = [{
         "element": e["id"], "element_type": e["element_type"], "team_id": e["team"],
         "ep_next": number(e.get("ep_next")), "price": number(e.get("now_cost")) / 10,
-        "chance_of_playing": number(e.get("chance_of_playing_next_round")),
+        "chance_of_playing": availability(e.get("status"), e.get("chance_of_playing_next_round")),
         "penalties_order": number(e.get("penalties_order")),
         "corners_order": number(e.get("corners_and_indirect_freekicks_order")),
         "direct_freekicks_order": number(e.get("direct_freekicks_order")),
+        "status_code": STATUS_CODES.get(e.get("status"), np.nan),
+        "selected_by": number(e.get("selected_by_percent")),
+        "net_transfers": number(e.get("transfers_in_event")) - number(e.get("transfers_out_event")),
     } for e in bootstrap.get("elements", []) if e.get("element_type") in (1, 2, 3, 4) and e.get("team")]
     return pd.DataFrame(rows, columns=list(ROSTER_COLUMNS))

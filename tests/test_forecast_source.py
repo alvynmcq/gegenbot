@@ -85,3 +85,26 @@ def test_refresh_switches_to_a_winning_forecast_and_alerts_once(tmp_path):
         refresh_report(tmp_path)
     assert read_next_gw_source(tmp_path)["source"] == "learned"
     assert send.call_count == 1 and "learned" in send.call_args[0][0]
+
+
+def test_blend_is_half_learned_half_points_model_and_selectable():
+    from src.engine.metrics import blend_forecast
+
+    assert blend_forecast(6.0, 4.0) == 5.0
+    model = {1: {5: 4.0}}
+    row = _metrics(learned_forecasts={1: 6.0}, model_forecasts=model, next_gw_source="blend")
+    assert (row["xp"], row["xp_source"], row["blend_xp"]) == (5.0, "blend_model", 5.0)
+    # Without a learned forecast there is no blend.
+    assert _metrics(model_forecasts=model, next_gw_source="blend")["blend_xp"] is None
+    weeks = lambda top: [_week(gw, 2.0, 2.2, top=top) for gw in range(10, 10 + SELECT_GAMEWEEKS)]
+    assert choose_next_gw_source({"points_model": weeks(6.5), "blend": weeks(7.0)})["source"] == "blend"
+
+
+def test_snapshots_freeze_the_blend_for_live_scoring():
+    import pandas as pd
+    from src.replay import freeze_forecasts
+
+    players = pd.DataFrame([{"id": 1, "xp": 5.0, "points_per_game": 3.0, "fixtures_in_gw": 1, "model_xp": 4.0,
+                             "learned_xp": 6.0, "blend_xp": 5.0, "xp_source": "blend_model"}])
+    frozen = freeze_forecasts(players, {"elements": [{"id": 1, "ep_next": "4.5"}]})["1"]
+    assert (frozen["points_model"], frozen["learned"], frozen["blend"]) == (4.0, 6.0, 5.0)

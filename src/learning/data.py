@@ -10,7 +10,13 @@ pre-deadline facts available for that week:
   zero for whole runs of weeks, so it was recorded after the matches.
   ``LEARNING_USE_ARCHIVE_XP=true`` uses it anyway; ``xp_agreement`` keeps checking.
 * ``value`` - price in £m as vaastav recorded it for the week (used one week later).
-* ``price``, ``chance_of_playing``, set-piece orders - only from replay snapshots.
+* ``price``, ``chance_of_playing``, set-piece orders, status, ownership and net
+  transfers - from replay snapshots, and for 2024-25 onwards from FPL-Core-Insights'
+  per-gameweek FPL snapshots (``core_insights_facts``). Its row for gameweek N is
+  FPL's state after N's matches and before the next deadline, so it is used as the
+  pre-deadline facts for N+1. Checked against our own frozen snapshots: its ep_next
+  matches ours exactly, and it correlates ~0.5 with the next week's points like a
+  genuine pre-deadline forecast, not ~0.75 like data recorded after the matches.
 
 Past seasons come from vaastav/Fantasy-Premier-League. The current season comes
 from FPL's own ``event/{gw}/live`` feeds (cached by the pipeline), with vaastav and
@@ -38,7 +44,12 @@ VAASTAV = "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/mast
 PAST_SEASONS = ("2023-24", "2024-25", "2025-26")
 VAASTAV_FILES = ("gws/merged_gw.csv", "teams.csv", "fixtures.csv")
 POSITIONS = {"GK": 1, "GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}
-KNOWN_COLUMNS = ("price", "chance_of_playing", "penalties_order", "corners_order", "direct_freekicks_order")
+KNOWN_COLUMNS = ("price", "chance_of_playing", "penalties_order", "corners_order", "direct_freekicks_order",
+                 "status_code", "selected_by", "net_transfers")
+CORE_INSIGHTS = "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data"
+CORE_INSIGHTS_PATHS = ("{season}/playerstats.csv", "{season}/playerstats/playerstats.csv")
+# FPL status codes: available, doubtful, injured, suspended, unavailable (left), not in squad.
+STATUS_CODES = {"a": 0, "d": 1, "i": 2, "s": 3, "u": 4, "n": 5}
 COLUMNS = (*pm.HISTORY_COLUMNS, "total_points", "value", "ep", *KNOWN_COLUMNS)
 
 
@@ -97,10 +108,11 @@ def convert_vaastav(merged: pd.DataFrame, teams: pd.DataFrame) -> pd.DataFrame:
     return out[list(COLUMNS)].astype({"element": int, "gw": int, "element_type": int, "team_id": int})
 
 
-def load_vaastav_season(root: Path, season: str) -> Dict[str, Any]:
+def load_vaastav_season(root: Path, season: str, insights_root: Optional[Path] = None) -> Dict[str, Any]:
     folder = Path(root) / season
     history = convert_vaastav(pd.read_csv(folder / "merged_gw.csv", low_memory=False),
                               pd.read_csv(folder / "teams.csv"))
+    history = _fill_known(history, core_insights_facts(insights_root, season), prefer_facts=True)
     fixtures = pd.read_csv(folder / "fixtures.csv").dropna(subset=["event"])
     return {"name": season, "history": history,
             "fixtures": [{"event": int(f.event), "team_h": int(f.team_h), "team_a": int(f.team_a)}
@@ -129,6 +141,73 @@ def event_live_history(bootstrap: Dict[str, Any], cache: Path) -> pd.DataFrame:
     return df.astype({"element": int, "gw": int, "element_type": int, "team_id": int, "matches": int})
 
 
+def availability(status: Any, chance: Any) -> float:
+    """Chance of playing in percent; FPL leaves it blank when there is no news."""
+    value = pd.to_numeric(chance, errors="coerce")
+    if pd.notna(value):
+        return float(value)
+    if status == "a":
+        return 100.0
+    return 0.0 if status in ("i", "s", "u", "n") else float("nan")
+
+
+def download_core_insights(seasons: Iterable[str], root: Path, refresh: Iterable[str] = ()) -> None:
+    """Per-gameweek FPL snapshots from olbauday/FPL-Core-Insights ('2025-26' -> '2025-2026')."""
+    refresh = set(refresh)
+    for season in seasons:
+        name = f"{season[:4]}-{int(season[:4]) + 1}"
+        path = Path(root) / name / "playerstats.csv"
+        if path.exists() and season not in refresh and name not in refresh:
+            continue
+        for template in CORE_INSIGHTS_PATHS:
+            try:
+                response = requests.get(f"{CORE_INSIGHTS}/{template.format(season=name)}", timeout=120)
+            except requests.RequestException as exc:
+                logger.warning("FPL-Core-Insights %s unavailable (%s)", name, type(exc).__name__)
+                break
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(response.content)
+            tmp.replace(path)
+            break
+
+
+def core_insights_facts(root: Optional[Path], season: str) -> pd.DataFrame:
+    """Pre-deadline facts per player for gameweek N+1 from the snapshot taken after gameweek N."""
+    columns = ["element", "gw", "ep", *KNOWN_COLUMNS]
+    if root is None:
+        return pd.DataFrame(columns=columns)
+    path = Path(root) / f"{season[:4]}-{int(season[:4]) + 1}" / "playerstats.csv"
+    if not path.exists():
+        return pd.DataFrame(columns=columns)
+    raw = pd.read_csv(path, low_memory=False)
+    number = lambda column: pd.to_numeric(raw[column], errors="coerce") if column in raw else float("nan")
+    facts = pd.DataFrame({
+        "element": raw["id"].astype(int), "gw": raw["gw"].astype(int) + 1,
+        "ep": number("ep_next"), "price": number("now_cost") / 10,
+        "chance_of_playing": [availability(s, c) for s, c in zip(raw["status"], raw["chance_of_playing_next_round"])],
+        "penalties_order": number("penalties_order"), "corners_order": number("corners_and_indirect_freekicks_order"),
+        "direct_freekicks_order": number("direct_freekicks_order"),
+        "status_code": raw["status"].map(STATUS_CODES).astype(float),
+        "selected_by": number("selected_by_percent"),
+        "net_transfers": number("transfers_in_event") - number("transfers_out_event"),
+    })
+    return facts.drop_duplicates(["element", "gw"], keep="last")[columns]
+
+
+def _fill_known(history: pd.DataFrame, facts: pd.DataFrame, prefer_facts: bool) -> pd.DataFrame:
+    if facts.empty:
+        return history
+    merged = history.merge(facts, on=["element", "gw"], how="left", suffixes=("", "_new"))
+    for column in ("ep", *KNOWN_COLUMNS):
+        new, old = merged[f"{column}_new"], merged[column]
+        merged[column] = new.combine_first(old) if prefer_facts else old.combine_first(new)
+    return merged.drop(columns=[c for c in merged if c.endswith("_new")])
+
+
 def _timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -149,7 +228,9 @@ def snapshot_facts(snapshot_dir: Path) -> pd.DataFrame:
             known = forecast.get("known") or {}
             rows.append({"element": int(pid), "gw": int(snapshot["gameweek"]),
                          "ep": forecast.get("official_ep_next"),
-                         **{column: known.get(column) for column in KNOWN_COLUMNS}})
+                         **{column: known.get(column) for column in KNOWN_COLUMNS},
+                         "chance_of_playing": availability(known.get("status"), known.get("chance_of_playing")),
+                         "status_code": STATUS_CODES.get(known.get("status"))})
     df = pd.DataFrame(rows, columns=["element", "gw", "ep", *KNOWN_COLUMNS])
     for column in ("ep", *KNOWN_COLUMNS):
         df[column] = pd.to_numeric(df[column], errors="coerce")
@@ -157,7 +238,7 @@ def snapshot_facts(snapshot_dir: Path) -> pd.DataFrame:
 
 
 def current_season(season: str, bootstrap: Dict[str, Any], fixtures: List[dict], state_dir: Path,
-                   vaastav_root: Optional[Path] = None) -> Dict[str, Any]:
+                   vaastav_root: Optional[Path] = None, insights_root: Optional[Path] = None) -> Dict[str, Any]:
     """This season from cached FPL feeds, with vaastav (xP, value) and snapshot facts merged."""
     history = event_live_history(bootstrap, Path(state_dir) / "event_live" / season)
     merged_path = Path(vaastav_root or "") / vaastav_name(season) / "merged_gw.csv"
@@ -172,6 +253,8 @@ def current_season(season: str, bootstrap: Dict[str, Any], fixtures: List[dict],
         for column in ("ep", *KNOWN_COLUMNS):
             history[column] = history[f"{column}_snap"].combine_first(history[column])
         history = history.drop(columns=[c for c in history if c.endswith("_snap")])
+    # Our own frozen snapshots win; FPL-Core-Insights fills the weeks they miss.
+    history = _fill_known(history, core_insights_facts(insights_root, season), prefer_facts=False)
     return {"name": season, "history": history[list(COLUMNS)],
             "fixtures": [{"event": f["event"], "team_h": f["team_h"], "team_a": f["team_a"]}
                          for f in fixtures if isinstance(f.get("event"), int)]}

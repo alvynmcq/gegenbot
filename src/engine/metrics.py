@@ -93,6 +93,19 @@ def calculate_team_fdr_next_n_fixtures(
     return result
 
 
+BLEND_LEARNED_WEIGHT = 0.5
+
+
+def blend_forecast(learned_xp: float, model_xp: float) -> float:
+    """Learned model and points model, half each.
+
+    A 2024-27 backtest over six 10-week periods (with FPL-Core-Insights availability
+    history) gave RMSE 1.928 vs 1.981 for the points model alone, top-5 points 5.85
+    vs 5.68 and top-20 4.90 vs 4.90.
+    """
+    return round(BLEND_LEARNED_WEIGHT * learned_xp + (1 - BLEND_LEARNED_WEIGHT) * model_xp, 2)
+
+
 def _number(value, default=0.0):
     try:
         value = float(value)
@@ -143,7 +156,8 @@ def calculate_player_metrics(
     points per player per gameweek. When present they replace the form/PPG heuristic,
     and with ``FORECAST_NEXT_GW_SOURCE=model`` they also replace FPL's ep_next.
     ``learned_forecasts`` (from ``src.learning``) are next-gameweek points from the
-    champion model; they replace ep_next with ``next_gw_source="learned"``.
+    champion model; they replace ep_next with ``next_gw_source="learned"``, and
+    ``"blend"`` uses the mean of the learned and points model forecasts.
     ``next_gw_source`` defaults to ``FORECAST_NEXT_GW_SOURCE``; the pipeline resolves
     ``auto`` from the replay report (``src.replay.choose_next_gw_source``).
     """
@@ -353,6 +367,8 @@ def calculate_player_metrics(
             source = source_tag
             if offset == 0 and next_gw_source == "learned" and learned_xp is not None:
                 published, source = learned_xp, "learned_model"
+            if offset == 0 and next_gw_source == "blend" and learned_xp is not None and model_xp is not None:
+                published, source = blend_forecast(learned_xp, model_xp), "blend_model"
             prefer_model = model_by_event is not None and next_gw_source == "model"
             if offset == 0 and published is None and not prefer_model:
                 published = fplreview_val
@@ -452,6 +468,8 @@ def calculate_player_metrics(
             "xp_source": xp_source,
             "model_xp": model_xp,
             "learned_xp": round(learned_xp, 2) if learned_xp is not None else None,
+            "blend_xp": (blend_forecast(learned_xp, model_xp)
+                         if learned_xp is not None and model_xp is not None else None),
             "price_momentum": price_momentum,
             "rolling_xgi_90": rolling_xgi_90,
             "rolling_xgc_90": rolling_xgc_90,

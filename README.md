@@ -308,7 +308,15 @@ by week.
 `src/learning/` trains a LightGBM model of next-gameweek points from
 vaastav/Fantasy-Premier-League (2023-24 onward, downloaded to `data/vaastav/`),
 this season's FPL live feeds, and facts frozen in replay snapshots before each
-deadline (`ep_next`, price, availability, set-piece orders). Features use only
+deadline (`ep_next`, price, availability, set-piece orders). For 2024-25 onwards
+those pre-deadline facts, plus status, ownership and net transfers, also come from
+[FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights)' per-gameweek FPL
+snapshots (downloaded to `data/core_insights_history/`). Its row for gameweek N is
+the state after N's matches and before the next deadline, so it is used for N+1.
+That timing was checked: its `ep_next` matches our own frozen snapshots exactly, and
+it correlates about 0.5 with the next week's points, as a pre-deadline forecast
+should. Adding it cut held-out RMSE from 1.935 to 1.907 and lifted the model's top-20
+points from 4.68 to 4.82. Features use only
 earlier gameweeks plus those pre-deadline facts; `tests/test_learning.py`
 scrambles every later row to prove nothing leaks. vaastav's `xP` column is not
 used: it tracks the week's actual points far more closely than pre-deadline
@@ -341,8 +349,10 @@ missing or fails, the pipeline logs a warning and carries on without it.
 ### Choosing the next-gameweek forecast
 
 With `FORECAST_NEXT_GW_SOURCE=auto` (the default) the replay report picks it
-(`next_gw_source`). It stays on `ep_next` until the points model or the learned
-model has beaten `ep_next` over the latest 4 scored live gameweeks on **both**:
+(`next_gw_source`). Candidates are the points model, the learned model, and
+`blend`, the mean of the two. In a 2024-27 backtest the blend had RMSE 1.928 vs
+1.981 for the points model, top-5 points 5.85 vs 5.68, and an equal top 20. It stays
+on `ep_next` until one of them has beaten `ep_next` over the latest 4 scored live gameweeks on **both**:
 - lower RMSE on the same players, and
 - at least as many actual points from its top 20 players (`top_gap` >= 0).
 
