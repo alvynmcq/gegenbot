@@ -1,0 +1,329 @@
+"""Season simulator: run the bot's own decision loop through a past season.
+
+Each simulated gameweek rebuilds what the bot would have seen before the deadline
+and nothing later:
+
+* players: FPL-Core-Insights' per-gameweek FPL snapshot taken after the previous
+  gameweek (prices, status, chance of playing, form, ep_next, set pieces), with
+  positions and clubs from vaastav;
+* fixtures: the season's schedule with results hidden from this gameweek on (the
+  schedule itself is the final one, so rearranged fixtures are known early);
+* forecasts: Gegenbot's points model fitted on earlier gameweeks only.
+
+The decision path is the live one up to the solver's pick: player metrics, the
+optimizer, the rolling planner and the multi-week plan, then
+``optimizer_choice_index``. The LLM Director, news vetoes and chips are not
+simulated. The squad, bank, purchase prices (FPL's half-profit selling rule),
+free transfers (rolling up to five) and hits carry over week to week, and each
+gameweek is scored on finalized points with ``src.replay.score_pick``.
+
+Settings are the environment variables the bot already reads (``HORIZON_LENGTH``,
+``DECAY_FACTOR``, ``FPL_MAX_HIT_POINTS``, ...), so each configuration runs in its own
+process:
+
+    python -m src.simulate run --season 2025-26 --set FPL_MAX_HIT_POINTS=4
+    python -m src.simulate grid --season 2024-25 --season 2025-26   # standard comparison
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+SEASONS = ("2024-25", "2025-26")
+START_GW = 3  # the points model needs finished gameweeks to fit on
+MAX_FREE_TRANSFERS = 5
+BUDGET = 1000  # tenths of £1m
+
+
+def _none(value):
+    if value is None:
+        return None
+    try:
+        if isinstance(value, float) and math.isnan(value):
+            return None
+    except TypeError:
+        pass
+    return value.item() if hasattr(value, "item") else value
+
+
+def sell_price(bought: int, now: int) -> int:
+    """FPL selling price in tenths: half of any rise (rounded down), all of any fall."""
+    return now if now <= bought else bought + (now - bought) // 2
+
+
+class SeasonData:
+    """Pre-deadline views of one past season."""
+
+    def __init__(self, state_dir: Path, season: str):
+        from src.learning import data
+
+        self.season = season
+        full = f"{season[:4]}-{int(season[:4]) + 1}"
+        vaastav = Path(state_dir) / "vaastav" / season
+        insights = Path(state_dir) / "core_insights_history"
+        data.download_vaastav([season], Path(state_dir) / "vaastav")
+        data.download_core_insights([season], insights)
+        merged = pd.read_csv(vaastav / "merged_gw.csv", low_memory=False)
+        teams = pd.read_csv(vaastav / "teams.csv")
+        self.teams = [{"id": int(t.id), "name": t.name, "short_name": t.short_name,
+                       "strength": int(t.strength) if pd.notna(t.strength) else 3}
+                      for t in teams.itertuples()]
+        team_ids = dict(zip(teams["name"], teams["id"]))
+        merged = merged.loc[merged["position"].isin(data.POSITIONS)].copy()
+        merged["element_type"] = merged["position"].map(data.POSITIONS)
+        merged["team_id"] = merged["team"].map(team_ids)
+        merged["round"] = merged["round"].astype(int)
+        self.clubs = merged[["element", "round", "element_type", "team_id"]].drop_duplicates(["element", "round"])
+        self.names = merged.groupby("element")["name"].last()
+        self.history = data.convert_vaastav(pd.read_csv(vaastav / "merged_gw.csv", low_memory=False), teams)
+        self.actuals = merged.groupby(["round", "element"]).agg(
+            points=("total_points", "sum"), minutes=("minutes", "sum"),
+            cards=("yellow_cards", "sum")).reset_index()
+        fixtures = pd.read_csv(vaastav / "fixtures.csv").dropna(subset=["event"])
+        fixtures["event"] = fixtures["event"].astype(int)
+        self.fixture_rows = fixtures
+        kickoff = pd.to_datetime(fixtures["kickoff_time"], utc=True)
+        self.deadlines = (fixtures.assign(kickoff=kickoff).groupby("event")["kickoff"].min()
+                          - pd.Timedelta(minutes=90))
+        self.snapshots = pd.read_csv(insights / full / "playerstats.csv", low_memory=False)
+
+    @property
+    def last_gameweek(self) -> int:
+        """The last gameweek with results in the archive (it lags during a season)."""
+        return int(self.actuals["round"].max())
+
+    def bootstrap(self, gw: int) -> Dict[str, Any]:
+        state = self.snapshots.loc[self.snapshots["gw"] == gw - 1].drop_duplicates("id", keep="last")
+        clubs = self.clubs.loc[self.clubs["round"] <= gw].sort_values("round").groupby("element").last()
+        elements = []
+        for row in state.to_dict("records"):
+            pid = int(row["id"])
+            if row.get("status") == "a" and row.get("chance_of_playing_next_round") == 0:
+                row["chance_of_playing_next_round"] = None  # archive artefact; FPL leaves it blank
+            if pid not in clubs.index:
+                continue  # never registered to a club yet
+            club = clubs.loc[pid]
+            elements.append({
+                "id": pid, "web_name": _none(row.get("web_name")) or str(self.names.get(pid, pid)),
+                "element_type": int(club["element_type"]), "team": int(club["team_id"]),
+                # FPL's API (and the metrics code) count prices in tenths; the snapshots use £m.
+                "now_cost": int(round(float(row["now_cost"]) * 10)),
+                **{key: _none(row.get(key)) for key in (
+                    "form", "points_per_game", "ep_next", "status", "chance_of_playing_next_round",
+                    "selected_by_percent", "total_points", "minutes", "transfers_in_event", "transfers_out_event",
+                    "penalties_order", "corners_and_indirect_freekicks_order", "direct_freekicks_order", "news")},
+            })
+        events = [{"id": int(event), "deadline_time": deadline.isoformat().replace("+00:00", "Z"),
+                   "finished": event < gw, "data_checked": event < gw, "is_next": event == gw,
+                   "is_current": event == gw - 1} for event, deadline in self.deadlines.items()]
+        return {"elements": elements, "teams": self.teams, "events": events}
+
+    def fixtures(self, gw: int) -> List[Dict[str, Any]]:
+        out = []
+        for f in self.fixture_rows.to_dict("records"):
+            done = f["event"] < gw
+            out.append({"id": int(f["id"]), "event": int(f["event"]), "team_h": int(f["team_h"]),
+                        "team_a": int(f["team_a"]), "kickoff_time": f["kickoff_time"], "finished": done,
+                        "team_h_difficulty": int(f["team_h_difficulty"]),
+                        "team_a_difficulty": int(f["team_a_difficulty"]),
+                        "team_h_score": _none(f.get("team_h_score")) if done else None,
+                        "team_a_score": _none(f.get("team_a_score")) if done else None})
+        return out
+
+    def outcomes(self, gw: int, ids) -> Dict[int, Dict[str, int]]:
+        week = self.actuals.loc[self.actuals["round"] == gw].set_index("element")
+        return {pid: {"points": int(week.at[pid, "points"]) if pid in week.index else 0,
+                      "minutes": int(week.at[pid, "minutes"]) if pid in week.index else 0,
+                      "cards": int(week.at[pid, "cards"]) if pid in week.index else 0} for pid in ids}
+
+
+def _players(data: SeasonData, gw: int, source: str):
+    from src.engine import points_model as pm
+    from src.engine.metrics import calculate_player_metrics
+
+    bootstrap, fixtures = data.bootstrap(gw), data.fixtures(gw)
+    history = data.history.loc[data.history["gw"] < gw]
+    horizon = max(1, int(os.getenv("HORIZON_LENGTH", "3")))
+    config = pm.active_config(Path(os.getenv("STATE_DIR", "data")) / "model_config")
+    model = pm.forecast_players(bootstrap, history, fixtures, gw, horizon, config=config)
+    players = calculate_player_metrics(bootstrap, fixtures, current_event=gw, odds_data={},
+                                       schedule_complete=True, model_forecasts=model, next_gw_source=source)
+    return players, fixtures
+
+
+def _decide(players, fixtures, gw, squad, bank, free, selling, hit_cap):
+    """The live decision path up to the solver's pick (see run_pipeline in src.main)."""
+    from src.engine.horizon import add_horizon_candidate
+    from src.engine.optimizer import FPLOptimizer, optimizer_choice_index
+    from src.engine.strategy import RollingPlanner
+
+    optimizer = FPLOptimizer(players)
+    scheduled = {f["event"] for f in fixtures if not f["finished"]}
+    weeks = [gw]
+    for week in range(gw + 1, gw + min(4, optimizer.horizon_length)):
+        if week not in scheduled:
+            break
+        weeks.append(week)
+    planner = None
+    if len(weeks) > 1:
+        planner = RollingPlanner(optimizer, gw, weeks, squad, bank, free, selling_prices=selling,
+                                 max_hit_points=hit_cap)
+    result = optimizer.optimize(current_squad_ids=squad, bank_m=bank, free_transfers=free,
+                                selling_prices=selling, current_gw=gw, evaluate_chips=False,
+                                include_chip_candidates=False, rolling_strategy=planner is not None)
+    if planner is not None and os.getenv("MULTI_PERIOD_PLAN", "true").lower() in ("true", "1", "yes"):
+        try:
+            add_horizon_candidate(optimizer, planner, result, current_squad_ids=squad, bank_m=bank,
+                                  free_transfers=free, selling_prices=selling)
+        except Exception as exc:
+            logger.warning("GW%s multi-week plan failed (%s)", gw, exc)
+    if planner is not None:
+        planner.annotate(result, [], False)
+    # The live executor refuses anything above the hit cap.
+    result.candidates = [c for c in result.candidates if c.hit_cost <= hit_cap] or result.candidates[:1]
+    chosen = result.candidates[optimizer_choice_index(result)]
+    if planner is not None and chosen.rolling_plan is not None:
+        planner.record(chosen)
+    return optimizer, chosen
+
+
+def simulate(data: SeasonData, source: str = "model", start_gw: int = START_GW,
+             end_gw: Optional[int] = None) -> Dict[str, Any]:
+    from src.replay import score_pick
+
+    hit_cap = max(0, int(os.getenv("FPL_MAX_HIT_POINTS", "0")))
+    if end_gw is not None and end_gw > data.last_gameweek:
+        raise ValueError(f"{data.season} has results only up to GW{data.last_gameweek}")
+    end_gw = end_gw or data.last_gameweek
+    squad, bank, free, bought, rounds = None, 0, 1, {}, []
+    started = time.monotonic()
+    for gw in range(start_gw, end_gw + 1):
+        players, fixtures = _players(data, gw, source)
+        price = dict(zip(players["id"], players["now_cost"].astype(int)))
+        if squad is None:
+            from src.engine.optimizer import FPLOptimizer
+
+            squad = FPLOptimizer(players).select_initial_squad(budget_m=BUDGET / 10)
+            bought = {pid: price[pid] for pid in squad}
+            bank = BUDGET - sum(bought.values())
+        # Players who left the game are sold at their last price.
+        squad = [pid for pid in squad if pid in price] + [pid for pid in squad if pid not in price]
+        selling = {pid: sell_price(bought[pid], price.get(pid, bought[pid])) / 10 for pid in squad}
+        optimizer, chosen = _decide(players, fixtures, gw, squad, bank / 10, free, selling, hit_cap)
+        incoming = [t.player_in.id for t in chosen.transfers]
+        outgoing = [t.player_out.id for t in chosen.transfers]
+        bank += sum(round(selling[p] * 10) for p in outgoing) - sum(price[p] for p in incoming)
+        for pid in outgoing:
+            bought.pop(pid, None)
+        for pid in incoming:
+            bought[pid] = price[pid]
+        squad = [p.id for p in chosen.starters + chosen.bench]
+        hits = 4 * max(0, len(incoming) - free)
+        free = min(MAX_FREE_TRANSFERS, max(0, free - len(incoming)) + 1)
+        pick = {"starters": [[p.id, p.element_type] for p in chosen.starters],
+                "bench": [[p.id, p.element_type] for p in chosen.bench],
+                "captain": chosen.captain.id, "vice": chosen.vice_captain.id, "chip": None, "hit": hits}
+        points = score_pick(pick, data.outcomes(gw, squad))
+        captain = data.outcomes(gw, [chosen.captain.id])[chosen.captain.id]["points"]
+        rounds.append({"gameweek": gw, "points": points, "hit": hits, "transfers": len(incoming),
+                       "free_after": free, "bank": bank / 10, "projected": round(chosen.net_xp, 2),
+                       "captain": chosen.captain.web_name, "captain_points": captain})
+        logger.info("%s GW%s: %s pts (%s transfers, -%s) captain %s %s, bank %.1f", data.season, gw, points,
+                    len(incoming), hits, chosen.captain.web_name, captain, bank / 10)
+    return {"season": data.season, "source": source, "start_gw": start_gw, "end_gw": end_gw,
+            "total_points": sum(r["points"] for r in rounds), "hits": sum(r["hit"] for r in rounds),
+            "transfers": sum(r["transfers"] for r in rounds),
+            "captain_points": sum(r["captain_points"] for r in rounds),
+            "seconds": round(time.monotonic() - started), "rounds": rounds}
+
+
+# The standard comparison: each line changes one thing from the live defaults.
+GRID = {
+    "live defaults": {},
+    "forecast ep_next": {"source": "ep_next"},
+    "hit cap 4": {"FPL_MAX_HIT_POINTS": "4"},
+    "hit cap 8": {"FPL_MAX_HIT_POINTS": "8"},
+    "horizon 1": {"HORIZON_LENGTH": "1"},
+    "horizon 5": {"HORIZON_LENGTH": "5"},
+    "decay 0.7": {"DECAY_FACTOR": "0.7"},
+    "decay 1.0": {"DECAY_FACTOR": "1.0"},
+    "roll bonus 0": {"ROLLING_BONUS_XP": "0"},
+    "roll bonus 3": {"ROLLING_BONUS_XP": "3"},
+    "bench weight 0.25": {"BENCH_WEIGHT_FACTOR": "0.25"},
+    "no multi-week plan": {"MULTI_PERIOD_PLAN": "false"},
+}
+# Live solver settings that are not in the environment of a fresh process.
+LIVE_ENV = {"DECAY_FACTOR": "0.85", "HORIZON_LENGTH": "3", "BENCH_WEIGHT_FACTOR": "0.10",
+            "HIT_MIN_NET_XP_GAIN": "5.0", "ROLLING_BONUS_XP": "1.5", "FPL_MAX_HIT_POINTS": "0",
+            "MULTI_PERIOD_PLAN": "true", "MULTI_PERIOD_TIME_LIMIT": "30"}
+
+
+def _run_one(args):
+    name, season, settings, state_dir, out_dir = args
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    for noisy in ("src.engine", "src.data_fetcher", "src.odds_tracker", "src.price_tracker"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    settings = dict(settings)
+    source = settings.pop("source", "model")
+    os.environ.update({**LIVE_ENV, **settings, "STATE_DIR": str(state_dir)})
+    path = Path(out_dir) / f"{season}__{name.replace(' ', '_')}.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    result = simulate(SeasonData(state_dir, season), source=source)
+    result.update(name=name, settings={**settings, "source": source})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=1))
+    return result
+
+
+def summarize(results: List[Dict[str, Any]]) -> pd.DataFrame:
+    rows = pd.DataFrame([{"config": r["name"], "season": r["season"], "points": r["total_points"],
+                          "hits": r["hits"], "transfers": r["transfers"]} for r in results])
+    table = rows.pivot_table(index="config", columns="season", values="points")
+    table["total"] = table.sum(axis=1)
+    if "live defaults" in table.index:
+        table["vs live"] = table["total"] - table.loc["live defaults", "total"]
+    hits = rows.groupby("config")[["hits", "transfers"]].sum()
+    return table.join(hits).sort_values("total", ascending=False)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("run", "grid"))
+    parser.add_argument("--season", action="append", help="e.g. 2025-26 (repeatable)")
+    parser.add_argument("--set", action="append", default=[], help="NAME=VALUE setting (run only)")
+    parser.add_argument("--source", default="model", help="next-gameweek forecast: model or ep_next (run only)")
+    parser.add_argument("--end-gw", type=int)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--state-dir", type=Path, default=Path(os.getenv("STATE_DIR", "data")))
+    parser.add_argument("--out", type=Path, default=Path("logs/simulations"))
+    args = parser.parse_args()
+    seasons = args.season or list(SEASONS)
+    if args.command == "run":
+        os.environ.update({**LIVE_ENV, **dict(item.split("=", 1) for item in args.set)})
+        for season in seasons:
+            result = simulate(SeasonData(args.state_dir, season), source=args.source, end_gw=args.end_gw)
+            print(json.dumps({k: v for k, v in result.items() if k != "rounds"}))
+        return
+    jobs = [(name, season, settings, args.state_dir, args.out) for name, settings in GRID.items() for season in seasons]
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        results = list(pool.map(_run_one, jobs))
+    table = summarize(results)
+    print(table.to_string())
+    (args.out / "summary.txt").write_text(table.to_string() + "\n")
+
+
+if __name__ == "__main__":
+    main()

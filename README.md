@@ -315,8 +315,10 @@ snapshots (downloaded to `data/core_insights_history/`). Its row for gameweek N 
 the state after N's matches and before the next deadline, so it is used for N+1.
 That timing was checked: its `ep_next` matches our own frozen snapshots exactly, and
 it correlates about 0.5 with the next week's points, as a pre-deadline forecast
-should. Adding it cut held-out RMSE from 1.935 to 1.907 and lifted the model's top-20
-points from 4.68 to 4.82. Features use only
+should. With it, the learned model's held-out RMSE over six 10-week periods of
+2024-27 was 1.925 (points model 1.984), and its top 20 scored 4.79 points each
+(points model 4.90). The archive stores prices in £m and, in 2025-26, a 0% chance of
+playing for many available players; both are corrected on load. Features use only
 earlier gameweeks plus those pre-deadline facts; `tests/test_learning.py`
 scrambles every later row to prove nothing leaks. vaastav's `xP` column is not
 used: it tracks the week's actual points far more closely than pre-deadline
@@ -350,8 +352,9 @@ missing or fails, the pipeline logs a warning and carries on without it.
 
 With `FORECAST_NEXT_GW_SOURCE=auto` (the default) the replay report picks it
 (`next_gw_source`). Candidates are the points model, the learned model, and
-`blend`, the mean of the two. In a 2024-27 backtest the blend had RMSE 1.928 vs
-1.981 for the points model, top-5 points 5.85 vs 5.68, and an equal top 20. It stays
+`blend`, the mean of the two. In a 2024-27 backtest the blend had RMSE 1.929 vs
+1.981 for the points model, top-5 points 5.80 vs 5.68 and an equal top 20, but a
+weaker best player per position (5.47 vs 5.55). It stays
 on `ep_next` until one of them has beaten `ep_next` over the latest 4 scored live gameweeks on **both**:
 - lower RMSE on the same players, and
 - at least as many actual points from its top 20 players (`top_gap` >= 0).
@@ -363,6 +366,47 @@ five 10-week periods, the learned model had the lowest RMSE (1.943 vs 1.964 for
 the points model), but its top 20 scored 4.58 points each against the points
 model's 4.85. It pulls the best players' forecasts toward the average, which
 hurts captaincy and transfers. Set `ep_next`, `model` or `learned` to force a source.
+
+### Season simulator
+
+`src/simulate.py` runs the bot's own decision loop through a past season and scores
+it on what actually happened. Each gameweek uses only what was known before its
+deadline:
+- **Players:** prices, status, chance of playing, form and `ep_next` from
+  FPL-Core-Insights' per-gameweek snapshots, with positions and clubs from vaastav.
+- **Fixtures:** the season's schedule, with results hidden from that gameweek on.
+- **Forecasts:** the points model, fitted on earlier gameweeks only.
+
+It then follows the live path: metrics, optimizer, rolling planner and multi-week
+plan, then the solver's pick. The squad, bank, purchase prices, free transfers (up
+to five) and hits carry over each week, and every gameweek is scored with
+`src.replay.score_pick`. Not simulated: the LLM Director, news vetoes, chips and the
+learned model.
+
+Every run starts from a fresh £100m squad at GW3, and the schedule is the final
+one, so rearranged fixtures are known early. Season totals therefore run high;
+compare settings with each other, not with real managers.
+
+```bash
+python -m src.simulate run --season 2025-26 --set FPL_MAX_HIT_POINTS=4   # one configuration
+python -m src.simulate grid --workers 3          # each standard alternative vs live defaults, 2024-25 and 2025-26
+```
+
+Results go to `logs/simulations/` (one JSON per season and configuration, plus
+`summary.txt`). A full grid takes about two hours on a Raspberry Pi 5.
+
+Grid results on 2024-25 and 2025-26 (points over both seasons, vs live defaults):
+
+| Change from live | Points | Read |
+|---|---|---|
+| `ep_next` instead of the points model | −299 | Worse in both seasons; confirms the switch |
+| No multi-week plan | −146 | The multi-week plan earns its keep |
+| Horizon 1 | −124 | Planning ahead matters |
+| Decay 1.0 / 0.7 | −98 / −62 | 0.85 stays |
+| Rolling bonus 3 / 0 | −66 / −26 | 1.5 stays |
+| Bench weight 0.25 | −45 | 0.10 stays |
+| Hit cap 4 or 8 | +23 | One hit in two seasons; the solver rarely wants one |
+| Horizon 5 | +73 | +60 and +13, then −19 on 2026-27 GW3-10; noise, 3 stays |
 
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:

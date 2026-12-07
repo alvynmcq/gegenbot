@@ -100,8 +100,9 @@ def blend_forecast(learned_xp: float, model_xp: float) -> float:
     """Learned model and points model, half each.
 
     A 2024-27 backtest over six 10-week periods (with FPL-Core-Insights availability
-    history) gave RMSE 1.928 vs 1.981 for the points model alone, top-5 points 5.85
-    vs 5.68 and top-20 4.90 vs 4.90.
+    history) gave RMSE 1.929 vs 1.981 for the points model alone and top-5 points 5.80
+    vs 5.68, an equal top 20 (4.90), but a weaker best player per position (5.47 vs
+    5.55). The live selector decides whether it is used.
     """
     return round(BLEND_LEARNED_WEIGHT * learned_xp + (1 - BLEND_LEARNED_WEIGHT) * model_xp, 2)
 
