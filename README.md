@@ -524,6 +524,24 @@ Every variant beats the thresholds; 0.7 is the only one ahead in both seasons
 (+31, +105). It was picked from five, and part of its gain is a GW3 Bench Boost
 on the simulator's fresh squad, so read +136 as an upper estimate.
 
+These runs used each season's final fixture list, which foresees every blank and
+double. The simulator now rebuilds the list as known before each deadline
+(`SIM_SCHEDULE=known`, `src/engine/fixture_risk.py`), and the chip plan can add
+predicted blanks and doubles (`FIXTURE_RISK`, fitted on earlier seasons only):
+
+| Fixture knowledge (2024-25 + 2025-26) | Points |
+|---|---|
+| Final list, perfect foresight | 4541 |
+| List as known at each deadline | 4545 |
+| As known + predicted blanks/doubles (live) | 4578 |
+| As known, thresholds instead of the chip plan | 4405 |
+
+The chip plan's lead over the thresholds survives without foresight (+140).
+Predictions add +33, all in 2024-25 and from one moved Bench Boost, so treat it
+as noise that costs nothing. The live model is fitted with
+`python -m src.engine.fixture_risk` (saved to `data/model_config/fixture_risk.json`).
+In 2024-25 the plan never played the Free Hit; why is still open.
+
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:
 
