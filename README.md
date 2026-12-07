@@ -74,7 +74,7 @@ Gegenbot pairs mathematical mixed-integer linear programming (**HiGHS MILP**) wi
 | `OVERVALUED_HAULER` | $xGI\text{ Delta} \le -1.20$, $\text{Form} \ge 5.0$ | Sell candidate; lucky conversion rate overdue negative regression |
 
 ### 3. Multi-Source Ingestion & Underlying Statistics
-* **Gegenbot points model (`src/engine/points_model.py`):** Builds fixture-level expected points from FPL's per-gameweek `event/{gw}/live` feeds (cached under `data/event_live/`): minutes and 60+ probability weighted to recent matches, xG/xA per 90 scaled by opponent strength and home advantage, clean-sheet, goals-conceded and save expectations from Poisson team rates, defensive contributions, bonus and cards. It drives every week of the horizon after the next one and any player without a published forecast. For the next gameweek, FPL's `ep_next` remains primary unless `FORECAST_NEXT_GW_SOURCE=model`; the model's forecast is frozen in replay snapshots either way, and `data/replay/report.json` compares the two (`points_model_vs_official`).
+* **Gegenbot points model (`src/engine/points_model.py`):** Builds fixture-level expected points from FPL's per-gameweek `event/{gw}/live` feeds (cached under `data/event_live/`): minutes and 60+ probability weighted to recent matches, xG/xA per 90 scaled by opponent strength and home advantage, clean-sheet, goals-conceded and save expectations from Poisson team rates, defensive contributions, bonus and cards. It drives every week of the horizon after the next one and any player without a published forecast. For the next gameweek, FPL's `ep_next` is primary until live replay evidence picks another forecast (see *Choosing the next-gameweek forecast*); the model's forecast is frozen in replay snapshots either way.
 * **`olbauday/FPL-Core-Insights`:** Only used when a file carries `season`, `target_gameweek` and a recent `as_of`. The public `playerstats.csv` is a snapshot of FPL statistics rather than a forecast, so it is not used as a projection source.
 * **`vaastav/Fantasy-Premier-League`:** Ingests match logs and computes rolling $xGI/90$, $xGC/90$, average minutes in recent appearances, and starts reliability.
 * **Proactive Injury & Minutes Reliability Multipliers:** Dynamically scales availability ($75\% \rightarrow 0.8\times$, $50\% \rightarrow 0.4\times$, $25\% \rightarrow 0.1\times$, $0\% \rightarrow 0.0\times$) and flags minutes fragility.
@@ -127,7 +127,7 @@ THE_ODDS_API_KEY=your_optional_odds_api_key
 DECAY_FACTOR=0.85                # Horizon Decay Factor (gamma)
 HORIZON_LENGTH=3                 # Lookahead horizon in Gameweeks (1 to 5)
 POINTS_MODEL_ENABLED=true        # Build Gegenbot's own fixture-level points model
-FORECAST_NEXT_GW_SOURCE=learned  # learned (default), ep_next or model, for the next gameweek only
+FORECAST_NEXT_GW_SOURCE=auto     # auto (default: live replay evidence picks), ep_next, model or learned; next gameweek only
 HEAD_TO_HEAD_RISK=true           # Price risk against the target rival (false = fixed mode weights)
 MULTI_PERIOD_PLAN=true           # Add a multi-week transfer MILP plan as a candidate
 MULTI_PERIOD_TIME_LIMIT=30       # Seconds the multi-week MILP may run
@@ -335,18 +335,24 @@ python -m src.learning status
 python -m src.learning rollback         # previous champion, or none (ep_next)
 ```
 
-The champion drives the next gameweek by default (`FORECAST_NEXT_GW_SOURCE=learned`;
-`ep_next` or `model` override it). Its forecast is frozen in every replay snapshot,
-and `report.json` compares it with `ep_next` on the same players
-(`learned_vs_official`), including the mean actual points of each one's top 20.
+The champion's forecast is frozen in every replay snapshot. If the model is
+missing or fails, the pipeline logs a warning and carries on without it.
 
-A live guard (`learned_vs_official.guard`) judges the latest 3 scored gameweeks.
-It benches the learned model for `ep_next` if its RMSE is higher, or if its top 20
-scored more than 0.5 points each fewer than `ep_next`'s top 20. Until 3 live
-gameweeks are scored it trusts the held-out backtest. While benched the model keeps
-being frozen and scored, so it returns automatically when the window favours it
-again. Each flip is sent to Telegram once. If the model is missing or fails, the
-pipeline logs a warning and uses `ep_next`.
+### Choosing the next-gameweek forecast
+
+With `FORECAST_NEXT_GW_SOURCE=auto` (the default) the replay report picks it
+(`next_gw_source`). It stays on `ep_next` until the points model or the learned
+model has beaten `ep_next` over the latest 6 scored live gameweeks on **both**:
+- lower RMSE on the same players, and
+- at least as many actual points from its top 20 players (`top_gap` >= 0).
+
+If both qualify, the larger top-20 gain wins, and the choice reverts when the
+evidence does. Every change is sent to Telegram. `forecasts_vs_official` holds
+the weekly numbers. Lower error alone is not enough. In a 2023-26 backtest over
+five 10-week periods, the learned model had the lowest RMSE (1.943 vs 1.964 for
+the points model), but its top 20 scored 4.58 points each against the points
+model's 4.85. It pulls the best players' forecasts toward the average, which
+hurts captaincy and transfers. Set `ep_next`, `model` or `learned` to force a source.
 
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:

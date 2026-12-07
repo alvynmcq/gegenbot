@@ -268,7 +268,7 @@ def score_replay(snapshots, outcomes):
     reports, seen, ai_deltas, roll_deltas, immediate_deltas = [], set(), [], [], []
     choice_deltas, override_deltas, veto_deltas, same_pick = [], [], [], []
     by_model = defaultdict(list)
-    learned_weeks, captaincy, transfers = [], [], []
+    source_weeks, captaincy, transfers = defaultdict(list), [], []
     for snapshot in sorted(snapshots, key=_key):
         key = _validate_snapshot(snapshot)
         if key in seen:
@@ -304,19 +304,19 @@ def score_replay(snapshots, outcomes):
                 continue
             for model, prediction in zip(FORECAST_MODELS, values):
                 forecasts[model].append((prediction, actuals[int(pid)]["points"]))
-        learned_pairs = [(_number(p.get("learned")), _number(p.get("official_ep_next")), actuals[int(pid)]["points"])
-                         for pid, p in snapshot["forecasts"].items() if int(pid) in actuals]
-        learned_pairs = [row for row in learned_pairs if None not in row]
-        if learned_pairs:
-            learned_weeks.append({
-                "season": key[0], "gameweek": key[1], "samples": len(learned_pairs),
-                "learned_rmse": round(sqrt(mean((l - a) ** 2 for l, _, a in learned_pairs)), 3),
-                "official_rmse": round(sqrt(mean((o - a) ** 2 for _, o, a in learned_pairs)), 3),
-                # Captaincy and transfers turn on the top of the ranking, not the error on
-                # fringe players: mean actual points of each forecast's top players.
-                "learned_top": _top_mean(learned_pairs, 0),
-                "official_top": _top_mean(learned_pairs, 1),
-            })
+        for source in CHALLENGER_SOURCES:
+            rows = [(_number(p.get(source)), _number(p.get("official_ep_next")), actuals[int(pid)]["points"])
+                    for pid, p in snapshot["forecasts"].items() if int(pid) in actuals]
+            rows = [row for row in rows if None not in row]
+            if rows:
+                source_weeks[source].append({
+                    "season": key[0], "gameweek": key[1], "samples": len(rows),
+                    "rmse": round(sqrt(mean((c - a) ** 2 for c, _, a in rows)), 3),
+                    "official_rmse": round(sqrt(mean((o - a) ** 2 for _, o, a in rows)), 3),
+                    # Captaincy and transfers turn on the top of the ranking, not the error on
+                    # fringe players: mean actual points of each forecast's top players.
+                    "top": _top_mean(rows, 0), "official_top": _top_mean(rows, 1),
+                })
         scores = {name: score_pick(pick, actuals) for name, pick in snapshot["policies"].items()}
         executed = _executed_policy(snapshot)
         captain = _captaincy(snapshot, executed, actuals)
@@ -363,7 +363,10 @@ def score_replay(snapshots, outcomes):
         "forecast_metrics_common_players": {model: _metrics(rows) for model, rows in forecasts.items()},
         "forecast_coverage": dict(coverage),
         "points_model_vs_official": {model: _metrics(rows) for model, rows in head_to_head.items()},
-        "learned_vs_official": _learned_summary(learned_weeks),
+        # Each of Gegenbot's own forecasts against ep_next on the same players, per live
+        # gameweek, and which one should drive next-gameweek picks.
+        "forecasts_vs_official": {source: _source_summary(source_weeks[source]) for source in CHALLENGER_SOURCES},
+        "next_gw_source": choose_next_gw_source(source_weeks),
         "gegenbot_forecast_by_source": {source: _metrics(rows) for source, rows in sorted(by_source.items())},
         "team_projection_by_policy": {name: _metrics(rows) for name, rows in sorted(projections.items())},
         "optimizer_vs_roll": _paired(roll_deltas),
@@ -479,10 +482,8 @@ def _transfer_summary(rows):
 
 
 TOP_PLAYERS = 20
-GUARD_GAMEWEEKS = 3
-# Mean actual points per top player the learned ranking may trail ep_next's by
-# over the guard window before it is benched; a single haul moves this a lot.
-GUARD_TOP_TOLERANCE = 0.5
+CHALLENGER_SOURCES = ("points_model", "learned")
+SELECT_GAMEWEEKS = 6
 
 
 def _top_mean(rows, column):
@@ -495,38 +496,51 @@ def _pooled_rmse(weeks, name):
     return round(sqrt(sum(w[name] ** 2 * w["samples"] for w in weeks) / samples), 3) if samples else None
 
 
-def _learned_summary(weeks):
-    """Learned model vs official ep_next on the same players, one row per live gameweek."""
-    wins = sum(w["learned_rmse"] < w["official_rmse"] for w in weeks)
+def _window(weeks):
+    return sorted(weeks, key=lambda w: (w.get("season", ""), w["gameweek"]))[-SELECT_GAMEWEEKS:]
+
+
+def _source_summary(weeks):
+    window = _window(weeks)
     return {
-        "gameweeks": len(weeks), "weeks_learned_better": wins,
-        "learned_rmse": _pooled_rmse(weeks, "learned_rmse"), "official_rmse": _pooled_rmse(weeks, "official_rmse"),
-        "by_gameweek": weeks, "guard": learned_guard(weeks),
+        "gameweeks": len(weeks),
+        "rmse": _pooled_rmse(weeks, "rmse"), "official_rmse": _pooled_rmse(weeks, "official_rmse"),
+        "top_gap": round(mean(w["top"] - w["official_top"] for w in weeks), 3) if weeks else None,
+        f"latest_{SELECT_GAMEWEEKS}": {
+            "rmse": _pooled_rmse(window, "rmse"), "official_rmse": _pooled_rmse(window, "official_rmse"),
+            "top_gap": round(mean(w["top"] - w["official_top"] for w in window), 3) if window else None,
+        },
+        "by_gameweek": weeks,
     }
 
 
-def learned_guard(weeks):
-    """Whether the learned model may drive next-gameweek picks.
+def choose_next_gw_source(source_weeks):
+    """ep_next, unless one of Gegenbot's forecasts has beaten it live on both counts.
 
-    It is used by default. Over the latest ``GUARD_GAMEWEEKS`` live gameweeks it is
-    benched for ep_next if its error is higher, or if its top players scored
-    ``GUARD_TOP_TOLERANCE`` fewer points each than ep_next's top players. Its forecasts
-    keep being frozen while benched, so it comes back once the window favours it again.
+    A forecast qualifies with ``SELECT_GAMEWEEKS`` scored live gameweeks in which it
+    had lower pooled RMSE than ep_next on the same players AND its top
+    ``TOP_PLAYERS`` scored at least as many actual points on average. Lower error
+    alone is not enough: a 2023-26 backtest found the learned model's lower RMSE
+    came with weaker top-of-ranking picks. Among qualifiers the larger top-player
+    gain wins. Both forecasts keep being frozen, so the choice follows the evidence.
     """
-    window = sorted(weeks, key=lambda w: (w.get("season", ""), w["gameweek"]))[-GUARD_GAMEWEEKS:]
-    if len(window) < GUARD_GAMEWEEKS:
-        return {"use_learned": True, "reason": f"{len(window)} of {GUARD_GAMEWEEKS} live gameweeks scored; "
-                                               "trusting the held-out backtest until then"}
-    learned, official = _pooled_rmse(window, "learned_rmse"), _pooled_rmse(window, "official_rmse")
-    tops = [w for w in window if w.get("learned_top") is not None and w.get("official_top") is not None]
-    top_gap = round(mean(w["learned_top"] - w["official_top"] for w in tops), 3) if tops else 0.0
-    label = "GW" + ",".join(str(w["gameweek"]) for w in window)
-    detail = f"{label}: RMSE {learned} vs ep_next {official}; top-{TOP_PLAYERS} points gap {top_gap:+}"
-    if learned > official:
-        return {"use_learned": False, "reason": f"higher error than ep_next ({detail})"}
-    if top_gap < -GUARD_TOP_TOLERANCE:
-        return {"use_learned": False, "reason": f"ranks the top players worse than ep_next ({detail})"}
-    return {"use_learned": True, "reason": detail}
+    verdicts, best = {}, None
+    for source in CHALLENGER_SOURCES:
+        window = _window(source_weeks.get(source, []))
+        if len(window) < SELECT_GAMEWEEKS:
+            verdicts[source] = f"{len(window)} of {SELECT_GAMEWEEKS} live gameweeks scored"
+            continue
+        rmse, official = _pooled_rmse(window, "rmse"), _pooled_rmse(window, "official_rmse")
+        gap = round(mean(w["top"] - w["official_top"] for w in window), 3)
+        detail = f"RMSE {rmse} vs ep_next {official}, top-{TOP_PLAYERS} points gap {gap:+}"
+        if rmse < official and gap >= 0:
+            verdicts[source] = f"beats ep_next ({detail})"
+            if best is None or gap > best[1]:
+                best = (source, gap)
+        else:
+            verdicts[source] = f"does not beat ep_next ({detail})"
+    source = {"points_model": "model", "learned": "learned"}[best[0]] if best else "ep_next"
+    return {"source": source, "verdicts": verdicts}
 
 
 def _solver_settings_summary(rounds):
@@ -686,34 +700,34 @@ def refresh_report(root):
     report = score_replay(snapshots, _read_outcomes(root / "outcomes"))
     report["generated_at"] = datetime.now(timezone.utc).isoformat()
     atomic_write_json(root / "report.json", report)
-    _alert_guard_change(root, report["learned_vs_official"]["guard"])
+    _alert_source_change(root, report["next_gw_source"])
     return report
 
 
-def read_learned_guard(root):
-    """The guard from the last report; the learned model is allowed when there is none."""
+def read_next_gw_source(root):
+    """The live-evidence choice of next-gameweek forecast; ep_next without a report."""
     try:
         report = json.loads((Path(root) / "report.json").read_text(encoding="utf-8"))
-        return report["learned_vs_official"]["guard"]
+        return report["next_gw_source"]
     except (OSError, ValueError, KeyError, TypeError):
-        return {"use_learned": True, "reason": "no replay report yet"}
+        return {"source": "ep_next", "verdicts": {"report": "no replay report yet"}}
 
 
-def _alert_guard_change(root, guard):
-    path = Path(root) / "guard_state.json"
+def _alert_source_change(root, choice):
+    path = Path(root) / "source_state.json"
     try:
-        previous = json.loads(path.read_text(encoding="utf-8")).get("use_learned")
+        previous = json.loads(path.read_text(encoding="utf-8")).get("source")
     except (OSError, ValueError, AttributeError):
-        previous = True
-    if previous == guard["use_learned"]:
+        previous = "ep_next"
+    if previous == choice["source"]:
         return
-    atomic_write_json(path, {"use_learned": guard["use_learned"], "changed_at": datetime.now(timezone.utc).isoformat()})
+    atomic_write_json(path, {"source": choice["source"], "changed_at": datetime.now(timezone.utc).isoformat()})
     try:
         from src.notifier.telegram import TelegramNotifier
 
+        lines = "\n".join(f"{name}: {verdict}" for name, verdict in choice["verdicts"].items())
         TelegramNotifier().send_message(
-            ("📈 *Learned forecast back in use*\n\n" if guard["use_learned"] else
-             "🛑 *Learned forecast benched; using ep\\_next*\n\n") + guard["reason"].replace("_", "\\_"))
+            f"📈 *Next-gameweek forecast: {choice['source']}* (was {previous})\n\n{lines}".replace("_", "\\_"))
     except Exception:
         pass
 
