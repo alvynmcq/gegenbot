@@ -199,8 +199,9 @@ many sampled versions of the forecasts (`src/engine/sampling.py`). Each scenario
 scales players' forecasts by errors shared by their club, lasting for the player,
 and varying week to week (`SAMPLE_SIGMA`, mean one). The rolling planner re-plans
 the following weeks in each scenario, and the solver picks the best average
-(`SAMPLE_CHOICE=mean`) or the option best most often (`vote`). Off until the
-simulator shows a gain.
+(`SAMPLE_CHOICE=mean`) or the option best most often (`vote`). Off: over
+2024-25 and 2025-26 (final schedule, chip plan on) 20 scenarios at sigma 0.2
+scored +56 (+76, -20), sigma 0.35 +1, and voting -128 against the single forecast.
 
 ### Historical replay and Director evaluation
 
