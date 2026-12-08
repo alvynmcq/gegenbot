@@ -256,7 +256,7 @@ def _append_decision_history(
     Append this GW's decision to data/decisions_history.json for autonomous performance tracking.
     Only writes predicted xP — actual score should be patched post-deadline by a scheduled job.
     """
-    history_file = Path(history_file_path or os.getenv("DECISION_HISTORY_PATH", "data/decisions_history.json"))
+    history_file = Path(history_file_path or os.getenv("DECISION_HISTORY_PATH") or Path(os.getenv("STATE_DIR", "data")) / "decisions_history.json")
     history_file.parent.mkdir(parents=True, exist_ok=True)
 
     history: List[Dict[str, Any]] = []
@@ -300,7 +300,7 @@ def sync_decision_history_actuals(
     Synchronize actual gameweek scores and overall rank changes from entry history
     into data/decisions_history.json.
     """
-    history_file = Path(history_path or os.getenv("DECISION_HISTORY_PATH", "data/decisions_history.json"))
+    history_file = Path(history_path or os.getenv("DECISION_HISTORY_PATH") or Path(os.getenv("STATE_DIR", "data")) / "decisions_history.json")
     if not history_file.exists():
         return
 
@@ -368,7 +368,7 @@ def _rolling_projection_error(
     bias and absolute error over the last ``window`` completed weeks, and nothing
     until ``min_weeks`` are available. Both sides are net of transfer hits.
     """
-    history_file = Path(history_path or os.getenv("DECISION_HISTORY_PATH", "data/decisions_history.json"))
+    history_file = Path(history_path or os.getenv("DECISION_HISTORY_PATH") or Path(os.getenv("STATE_DIR", "data")) / "decisions_history.json")
     try:
         history = json.loads(history_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
