@@ -541,7 +541,9 @@ The chip plan's lead over the thresholds survives without foresight (+140).
 Predictions add +33, all in 2024-25 and from one moved Bench Boost, so treat it
 as noise that costs nothing. The live model is fitted with
 `python -m src.engine.fixture_risk` (saved to `data/model_config/fixture_risk.json`).
-In 2024-25 the plan never played the Free Hit; why is still open.
+A later fix (the Wildcard/Free Hit standing value now shrinks with the weeks
+left, `CHIP_PLAN_EVENT_RATE`, and GW38 is planned too) took the live settings to
+4600 and every chip played; event rates 0.05 and 0.2 scored 4574 and 4448.
 
 ### FPL login tokens
 FPL signs in through PingOne (`account.premierleague.com`) and has no password login for scripts, so Gegenbot uses an OAuth refresh token taken from your browser:
