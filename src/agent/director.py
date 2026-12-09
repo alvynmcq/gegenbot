@@ -137,8 +137,7 @@ def review_captain_override(
     if risk_mode == "DEFEND" and t_eo < c_eo:
         return False, f"Rejected: close call, and DEFEND keeps the higher-EO captain ({detail})."
     if risk_mode == "CHASE" and t_eo > c_eo:
-        return False, (f"Rejected: close call, and CHASE keeps the captain the rivals above you "
-                       f"own less of ({detail}).")
+        return False, f"Rejected: close call, and CHASE keeps the lower-EO captain ({detail})."
     return True, f"Accepted: costs {cost:.1f} projected points, within the {tolerance:.1f} limit ({detail})."
 
 
@@ -307,6 +306,7 @@ class AIDirector:
         competitive_context: Optional[Dict[str, Any]] = None,
         chip_season_plan: Optional[Dict[str, Any]] = None,
         recent_performance: Optional[Dict[str, Any]] = None,
+        target: Optional[Dict[str, Any]] = None,
     ) -> DecisionOutput:
         """
         Send prompt to LLM containing solver candidates, mini-league threat dynamics,
@@ -323,8 +323,18 @@ class AIDirector:
             return self._build_fallback_decision(optimization_result, "No API key configured", news_intel)
 
         risk_mode = (competitive_context or {}).get("risk_mode", "NEUTRAL")
-        eo = relevant_eo(league_analysis, risk_mode,
-                         (competitive_context or {}).get("rank_in_mini_league"))
+        # Measure ownership against the same target the optimiser prices risk against
+        # (managers near the overall-rank target, or the mini-league rival); without one,
+        # fall back to the mini-league.
+        overall_rank_objective = bool(target) and target.get("objective") == "overall_rank"
+        if target and target.get("eo") is not None:
+            eo = {int(pid): float(v) for pid, v in target["eo"].items()}
+            eo_scope = target.get("name") or "your head-to-head target"
+        else:
+            eo = relevant_eo(league_analysis, risk_mode,
+                             (competitive_context or {}).get("rank_in_mini_league"))
+            eo_scope = ("the rivals ranked above you in your mini-league" if risk_mode == "CHASE"
+                        else "your mini-league")
         flagged_ids = self._flagged_player_ids(news_intel)
         tolerance = captain_switch_tolerance()
 
@@ -394,7 +404,10 @@ class AIDirector:
 
         # Format Threat Matrix
         threats_summary = {}
-        if league_analysis and league_analysis.total_managers > 0:
+        if overall_rank_objective:
+            threats_summary = {"note": "The objective is overall rank; mini-league ownership is not used. "
+                                       f"Starter EO is measured over {eo_scope}."}
+        elif league_analysis and league_analysis.total_managers > 0:
             threats_summary = {
                 "league_name": league_analysis.league_name,
                 "total_rival_managers": league_analysis.total_managers,
@@ -460,13 +473,17 @@ class AIDirector:
         prompt = {
             "instruction": (
                 "You are an elite Director of Football and veteran Fantasy Premier League strategist. "
+                + (f"OBJECTIVE: overall rank. Your target is {eo_scope}; risk_mode is measured against them. "
+                   "Mini-league standings in competitive_context are for reference only. "
+                   if overall_rank_objective else "")
+                +
                 "Evaluate the mathematical MILP candidates, mini-league threat dynamics, Moneyball statistical metrics, "
                 "breaking press conference / injury news, and recent performance history. "
                 f"Select the single best move option (candidate_index: 0 to {max_idx}). "
                 f"CRITICAL: The current competitive risk mode is '{risk_mode}'. {risk_note} "
                 f"{chip_directive}"
                 "If risk_mode is DEFEND: strongly prefer rolling, avoid hits, protect shields. "
-                "If risk_mode is CHASE: actively consider high-EV Moneyball differentials (marked [MONEYBALL BUY] with high xGI and low EO%) to close point deficits against mini-league leaders. "
+                "If risk_mode is CHASE: actively consider high-EV Moneyball differentials (marked [MONEYBALL BUY] with high xGI and low EO%) to close the points gap to your target. "
                 "If risk_mode is NEUTRAL: balance xP optimisation with risk management. "
                 "When rolling_plan is present, use strategic_value_score to compare discounted net points, "
                 "downside, and any chip opportunity cost. When robust_value is present it is the same "
@@ -475,8 +492,7 @@ class AIDirector:
                 "Only the first gameweek of the selected option is being decided now. "
                 "CAPTAINCY AND EFFECTIVE OWNERSHIP (EO): "
                 "- Each starter is listed with its projected points (xP) and EO. "
-                f"EO here is measured over {'the rivals ranked above you' if risk_mode == 'CHASE' else 'the whole mini-league'}, "
-                "from their last known lineups, so it is an estimate. "
+                f"EO here is measured over {eo_scope}, from their last known lineups, so it is an estimate. "
                 "- Switching captain from A to B changes your gap to every rival by exactly B's points minus A's points, "
                 "whatever their EO. EO does not change expected points; it only changes how much your rank swings. "
                 "Never captain a player just because his EO is high. "

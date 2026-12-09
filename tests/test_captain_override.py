@@ -180,3 +180,56 @@ def test_decision_history_stores_the_override_outcome(tmp_path):
     assert entry["captain"] == "Wirtz" and entry["captain_override"] == "Haaland"
     assert entry["captain_override_applied"] is False
     assert entry["captain_override_note"].startswith("Rejected: costs 5.8")
+
+
+FIELD = {"name": "managers near rank 100,000", "objective": "overall_rank",
+         "eo": {WIRTZ: 60.0, HAALAND: 150.0, BARNES: 5.0}}
+
+
+def test_overall_rank_objective_measures_ownership_against_the_rank_target():
+    league = _league()   # mini-league EO would give Wirtz 200% and Haaland 50%
+    _, prompt = _decide(_squad(), {}, league_analysis=league, target=FIELD,
+                        competitive_context={"risk_mode": "CHASE", "rank_in_mini_league": 3})
+    starters = prompt["candidates"][0]["starters"]
+    assert "Wirtz (11.0 xP, 60% EO)" in starters and "Haaland (5.2 xP, 150% EO)" in starters
+    text = prompt["instruction"]
+    assert text.count("managers near rank 100,000") >= 2 and "OBJECTIVE: overall rank" in text
+    assert "mini-league ownership is not used" in prompt["league_threats"]["note"]
+    assert "rival_captains" not in prompt["league_threats"]
+
+
+def test_close_call_under_overall_rank_uses_the_rank_targets_ownership():
+    squad = _squad(wirtz_xp=7.0, haaland_xp=6.0)
+    # CHASE keeps the lower-EO captain: against the field that is Wirtz (60%), not Haaland (150%).
+    decision, _ = _decide(squad, {"captain_override": "Haaland"}, target=FIELD,
+                          competitive_context={"risk_mode": "CHASE"})
+    assert decision.captain_name == "Wirtz"
+    assert "Haaland 6.0 xP / 150% EO vs Wirtz 7.0 xP / 60% EO" in decision.captain_override_note
+
+
+def test_mini_league_target_also_replaces_league_wide_ownership():
+    target = {"name": "A (league leader)", "objective": "mini_league", "eo": {WIRTZ: 200.0, HAALAND: 100.0}}
+    _, prompt = _decide(_squad(), {}, league_analysis=_league(), target=target,
+                        competitive_context={"risk_mode": "CHASE", "rank_in_mini_league": 3})
+    assert "Wirtz (11.0 xP, 200% EO)" in prompt["candidates"][0]["starters"]
+    assert "OBJECTIVE: overall rank" not in prompt["instruction"]
+    assert "rival_captains" in prompt["league_threats"]
+
+
+@pytest.mark.parametrize("gap, weeks, mode", [
+    (120.0, 24, "CHASE"), (24.0, 24, "CHASE"), (23.0, 24, "NEUTRAL"),
+    (0.0, 24, "NEUTRAL"), (-24.0, 24, "DEFEND"), (5.0, 1, "CHASE"),
+])
+def test_rank_target_mode_follows_the_gap_per_remaining_week(gap, weeks, mode):
+    from src.main import _rank_target_mode
+    got, note = _rank_target_mode({"name": "managers near rank 100,000", "gap": gap, "weeks_remaining": weeks})
+    assert got == mode and "managers near rank 100,000" in note
+
+
+def test_director_target_turns_the_composite_rival_into_ownership_percentages():
+    from src.main import director_target
+    h2h = {"name": "managers near rank 100,000", "rival": {"411": 1.5, 366: 0.6}}
+    assert director_target(h2h, "overall_rank") == {
+        "name": "managers near rank 100,000", "objective": "overall_rank", "eo": {411: 150.0, 366: 60.0}}
+    assert director_target(None, "overall_rank") is None
+    assert director_target({"name": "x", "rival": {}}, "overall_rank") is None

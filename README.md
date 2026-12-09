@@ -253,9 +253,16 @@ A Director captain override is checked before it is applied. It is rejected when
 it gives up more than `CAPTAIN_OVERRIDE_MAX_XP_COST` projected points, unless the
 solver's captain is flagged doubtful or out, and goalkeepers and defenders are
 never captained. In a close call, ownership decides: DEFEND keeps the higher-EO
-captain, and CHASE keeps the one the rivals above you own less (EO counted over
-those rivals only). Ownership does not change expected points, only how far your
-rank swings. Each decision in `decisions_history.json` records the override that
+captain, and CHASE keeps the lower-EO one. Ownership does not change expected
+points, only how far your rank swings.
+
+The Director measures ownership against the same target the optimiser prices risk
+against. With `OBJECTIVE=overall_rank` that is the managers sampled near the rank
+target, and the risk mode also follows that target (CHASE when at least 1 point a
+gameweek behind it, DEFEND when 1 a gameweek ahead); the mini-league mode is kept
+as `mini_league_risk_mode` for reference. With `OBJECTIVE=mini_league` it is the
+league rival, and with no target the whole mini-league (or, in CHASE, the rivals
+above you). Each decision in `decisions_history.json` records the override that
 was asked for, whether it was applied, and why.
 
 The dashboard shows the running Director-vs-solver total. Bootstrap intervals are exploratory and only appear

@@ -8,7 +8,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -244,6 +244,30 @@ def _build_chip_season_plan(
         "upcoming_bgw_gameweeks": upcoming_bgw,
         "chip_guidance": recommendations,
     }
+
+
+def _rank_target_mode(head_to_head: Dict[str, Any]) -> Tuple[str, str]:
+    """Risk mode and note against the overall-rank target, from the points gap per remaining week."""
+    weeks = max(1, int(head_to_head.get("weeks_remaining") or 1))
+    gap = float(head_to_head.get("gap") or 0.0)
+    per_week = gap / weeks
+    name = head_to_head.get("name", "the rank target")
+    if per_week >= 1.0:
+        return "CHASE", (f"{gap:.0f} pts behind {name} with {weeks} GWs left ({per_week:.1f}/GW) — "
+                         "seek upside: captains and differentials the managers at that rank do not own.")
+    if per_week <= -1.0:
+        return "DEFEND", (f"{-gap:.0f} pts ahead of {name} with {weeks} GWs left — "
+                          "protect it: match the template those managers own.")
+    return "NEUTRAL", (f"Level with {name} ({gap:+.0f} pts, {weeks} GWs left) — "
+                       "maximise expected points.")
+
+
+def director_target(head_to_head: Optional[Dict[str, Any]], objective: str) -> Optional[Dict[str, Any]]:
+    """The optimiser's head-to-head target, in the form the AI Director measures ownership against."""
+    if not head_to_head or not head_to_head.get("rival"):
+        return None
+    return {"name": head_to_head["name"], "objective": objective,
+            "eo": {int(pid): round(100.0 * m, 1) for pid, m in head_to_head["rival"].items()}}
 
 
 def _append_decision_history(
@@ -783,6 +807,12 @@ def run_pipeline(
             logger.info("Rank target: %s (%+.0f pts, %d managers sampled, %d GWs left)",
                         head_to_head["name"], head_to_head["gap"], head_to_head["sampled"],
                         head_to_head["weeks_remaining"])
+            # The objective is overall rank, so the risk mode follows the rank target, not the
+            # mini-league (kept for reference as mini_league_risk_mode).
+            if competitive_context.get("risk_mode"):
+                competitive_context["mini_league_risk_mode"] = competitive_context["risk_mode"]
+            competitive_context["risk_mode"], competitive_context["risk_mode_note"] = \
+                _rank_target_mode(head_to_head)
     if (objective != "overall_rank" and league_analysis and league_analysis.rival_picks
             and team_id_str and team_id_str.isdigit() and head_to_head_on):
         standings = [{"entry": r.entry_id, "rank": r.rank, "total": r.total_points} for r in league_analysis.rivals]
@@ -1028,6 +1058,7 @@ def run_pipeline(
             competitive_context=competitive_context or None,
             chip_season_plan=chip_season_plan or None,
             recent_performance=recent_performance,
+            target=director_target(head_to_head, objective),
         )
         if raw.source != "LLM_DIRECTOR":
             return raw, None
