@@ -142,6 +142,7 @@ LLM_API_KEY=your_llm_api_key
 LLM_BASE_URL=https://api.openai.com/v1
 LLM_MODEL=gpt-4o-mini
 DIRECTOR_MODE=auto               # auto | full | veto_only | off (see Director evaluation)
+CAPTAIN_OVERRIDE_MAX_XP_COST=1.5 # most projected points a Director captain switch may give up
 ENABLE_LIVE_NEWS=true
 FIRECRAWL_API_KEY=your_optional_firecrawl_api_key
 
@@ -247,6 +248,15 @@ from the AI comparison.
   `costs_points`. That needs eight paired gameweeks, with the 95% interval
   entirely below zero. It then switches to `veto_only`, and switches back if the
   evidence changes.
+
+A Director captain override is checked before it is applied. It is rejected when
+it gives up more than `CAPTAIN_OVERRIDE_MAX_XP_COST` projected points, unless the
+solver's captain is flagged doubtful or out, and goalkeepers and defenders are
+never captained. In a close call, ownership decides: DEFEND keeps the higher-EO
+captain, and CHASE keeps the one the rivals above you own less (EO counted over
+those rivals only). Ownership does not change expected points, only how far your
+rank swings. Each decision in `decisions_history.json` records the override that
+was asked for, whether it was applied, and why.
 
 The dashboard shows the running Director-vs-solver total. Bootstrap intervals are exploratory and only appear
 after eight paired gameweeks. Each gameweek is a separate counterfactual, with no

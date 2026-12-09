@@ -5,7 +5,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 import requests
 from pydantic import BaseModel, Field
 
@@ -49,7 +49,97 @@ def limit_to_vetoes(director_decision: "DecisionOutput", solver_decision: "Decis
     final.rationale = (f"{final.rationale} The AI Director is limited to news vetoes "
                        f"(it would have picked {director_decision.chosen_move_name}, "
                        f"captain {director_decision.captain_name}).")
+    # Keep a record of what the Director asked for; none of it is applied in this mode.
+    for prefix in ("captain", "vice_captain"):
+        asked = getattr(director_decision, f"{prefix}_override")
+        if asked:
+            review = getattr(director_decision, f"{prefix}_override_note")
+            setattr(final, f"{prefix}_override", asked)
+            setattr(final, f"{prefix}_override_applied", False)
+            setattr(final, f"{prefix}_override_note",
+                    f"Not applied: Director limited to vetoes. Review would have said: {review}")
     return final
+
+
+FLAGGED_NEWS_LEVELS = ("DOUBT_75", "DOUBT_50", "RULED_OUT")
+
+
+def captain_switch_tolerance() -> float:
+    """Most projected points an LLM captain switch may give up without a fitness reason."""
+    try:
+        return max(0.0, float(os.getenv("CAPTAIN_OVERRIDE_MAX_XP_COST", "1.5")))
+    except ValueError:
+        return 1.5
+
+
+def relevant_eo(
+    league_analysis: Optional[LeagueAnalysis],
+    risk_mode: str,
+    my_league_rank: Optional[int],
+) -> Dict[int, float]:
+    """Effective ownership among the rivals that matter for this risk mode.
+
+    CHASE: only the rivals ranked above you, since those are the points you need to make up.
+    Otherwise (and when nobody is above you or their picks are missing): the whole league.
+    Built from rivals' last known lineups, so it is an estimate of the coming gameweek.
+    """
+    if league_analysis is None:
+        return {}
+    if risk_mode == "CHASE" and my_league_rank and league_analysis.rival_picks:
+        above = {r.entry_id for r in league_analysis.rivals if r.rank < my_league_rank}
+        lineups = [picks for entry, picks in league_analysis.rival_picks.items() if entry in above]
+        if lineups:
+            totals: Dict[int, float] = {}
+            for picks in lineups:
+                for pid, mult in picks.items():
+                    totals[pid] = totals.get(pid, 0.0) + mult
+            return {pid: round(100.0 * t / len(lineups), 1) for pid, t in totals.items()}
+    return dict(league_analysis.raw_eo)
+
+
+def review_captain_override(
+    chosen: CandidateSquad,
+    target: Any,
+    *,
+    risk_mode: str,
+    eo: Dict[int, float],
+    flagged_ids: Set[int],
+    tolerance: float,
+) -> Tuple[bool, str]:
+    """Decide whether the LLM may move the armband from the solver's captain to ``target``.
+
+    Switching captain changes your gap to every rival by exactly the difference in the two
+    players' points, whatever their ownership: ownership only changes how much your rank
+    swings. So the test is the projected-points cost; ownership only settles close calls.
+    """
+    current = chosen.captain
+    has_attackers = any(s.element_type in (3, 4) for s in chosen.starters)
+    if target.element_type in (1, 2) and has_attackers:
+        return False, f"Rejected: {target.web_name} is a goalkeeper/defender and cannot hold the captaincy."
+    if current is None:
+        return True, f"Accepted: no solver captain to compare {target.web_name} with."
+    if current.id == target.id:
+        return True, f"{target.web_name} was already the captain."
+
+    multiplier = 2 if chosen.active_chip == "3xc" else 1
+    cost = round((current.xp - target.xp) * multiplier, 2)
+    t_eo, c_eo = eo.get(target.id, 0.0), eo.get(current.id, 0.0)
+    detail = (f"{target.web_name} {target.xp:.1f} xP / {t_eo:.0f}% EO vs "
+              f"{current.web_name} {current.xp:.1f} xP / {c_eo:.0f}% EO")
+
+    if current.id in flagged_ids or current.injury_multiplier < 1.0:
+        return True, f"Accepted: {current.web_name} has a fitness flag ({detail})."
+    if cost <= 0:
+        return True, f"Accepted: projects at least as well ({detail})."
+    if cost > tolerance:
+        return False, (f"Rejected: costs {cost:.1f} projected points, over the "
+                       f"{tolerance:.1f} limit, with no fitness flag on {current.web_name} ({detail}).")
+    if risk_mode == "DEFEND" and t_eo < c_eo:
+        return False, f"Rejected: close call, and DEFEND keeps the higher-EO captain ({detail})."
+    if risk_mode == "CHASE" and t_eo > c_eo:
+        return False, (f"Rejected: close call, and CHASE keeps the captain the rivals above you "
+                       f"own less of ({detail}).")
+    return True, f"Accepted: costs {cost:.1f} projected points, within the {tolerance:.1f} limit ({detail})."
 
 
 class DecisionOutput(BaseModel):
@@ -66,6 +156,11 @@ class DecisionOutput(BaseModel):
     news_alerts: List[str] = Field(default_factory=list)
     captain_override: Optional[str] = None
     vice_captain_override: Optional[str] = None
+    # What happened to each override: applied or not, and why (None when none was asked for).
+    captain_override_applied: Optional[bool] = None
+    captain_override_note: Optional[str] = None
+    vice_captain_override_applied: Optional[bool] = None
+    vice_captain_override_note: Optional[str] = None
     veto_player_ids: Optional[List[int]] = Field(default_factory=list)
     veto_reason: Optional[str] = None
 
@@ -193,6 +288,17 @@ class AIDirector:
             veto_reason=veto_reason,
         )
 
+    @staticmethod
+    def _flagged_player_ids(
+        news_intel: Optional[Union[Dict[int, PlayerNewsIntel], List[PlayerNewsIntel]]],
+    ) -> Set[int]:
+        """Players whose news says they are doubtful or out."""
+        if not news_intel:
+            return set()
+        items = news_intel.values() if isinstance(news_intel, dict) else news_intel
+        return {item.player_id for item in items
+                if getattr(item, "risk_level", None) in FLAGGED_NEWS_LEVELS and hasattr(item, "player_id")}
+
     def evaluate_and_decide(
         self,
         optimization_result: OptimizationResult,
@@ -215,6 +321,12 @@ class AIDirector:
         if not self.api_key:
             logger.info("LLM_API_KEY not configured. Using deterministic mathematical MILP solver.")
             return self._build_fallback_decision(optimization_result, "No API key configured", news_intel)
+
+        risk_mode = (competitive_context or {}).get("risk_mode", "NEUTRAL")
+        eo = relevant_eo(league_analysis, risk_mode,
+                         (competitive_context or {}).get("rank_in_mini_league"))
+        flagged_ids = self._flagged_player_ids(news_intel)
+        tolerance = captain_switch_tolerance()
 
         # Format candidates context for LLM
         candidate_summaries = []
@@ -256,7 +368,8 @@ class AIDirector:
                     xp_flags.append(f"{t.player_in.web_name} minutes risk (recent starts/mins below threshold)")
 
             bench_summary = [f"{p.web_name} (Sub #{p.bench_order})" for p in cand.bench]
-            starter_names = [p.web_name for p in cand.starters]
+            starter_names = [f"{p.web_name} ({p.xp:.1f} xP, {eo.get(p.id, 0.0):.0f}% EO)"
+                             for p in cand.starters]
             candidate_summaries.append({
                 "candidate_index": idx,
                 "option_name": cand.name,
@@ -264,7 +377,7 @@ class AIDirector:
                 "transfers": tx_list if tx_list else ["Roll / No transfers"],
                 "formation": cand.formation,
                 "starters": starter_names,
-                "captain": c_name,
+                "captain": (f"{c_name} ({cand.captain.xp:.1f} xP)" if cand.captain else c_name),
                 "vice_captain": vc_name,
                 "vice_captain_strategy": cand.vice_captain_strategy,
                 "bench_order": bench_summary,
@@ -328,7 +441,6 @@ class AIDirector:
         news_list = squad_news_list + league_news_list
 
         max_idx = len(candidates) - 1
-        risk_mode = (competitive_context or {}).get("risk_mode", "NEUTRAL")
         risk_note = (competitive_context or {}).get("risk_mode_note", "")
 
         manager_decryption_rubric = {
@@ -361,10 +473,20 @@ class AIDirector:
                 "score averaged over sampled forecast errors; prefer it, as the solver does. "
                 "Future transfers are provisional. "
                 "Only the first gameweek of the selected option is being decided now. "
-                "CRITICAL GAME THEORY (EO SHIELDING & CAPTAINCY): "
-                "- A vice-captain does NOT shield you from rival Effective Ownership (EO) if your captain plays. "
-                "- When a premium asset (e.g. Haaland, Salah) has high EO (>=80%) in your mini-league, captaining against them is devastating if they haul. Do NOT override the armband to a low-EO differential in early/mid season (GW1-28) unless the premium has confirmed injury/rotation news. "
-                "- NEVER assign the captaincy to a Goalkeeper or Defender under standard conditions due to binary clean sheet risk. "
+                "CAPTAINCY AND EFFECTIVE OWNERSHIP (EO): "
+                "- Each starter is listed with its projected points (xP) and EO. "
+                f"EO here is measured over {'the rivals ranked above you' if risk_mode == 'CHASE' else 'the whole mini-league'}, "
+                "from their last known lineups, so it is an estimate. "
+                "- Switching captain from A to B changes your gap to every rival by exactly B's points minus A's points, "
+                "whatever their EO. EO does not change expected points; it only changes how much your rank swings. "
+                "Never captain a player just because his EO is high. "
+                f"- A captain_override that projects more than {tolerance:.1f} points below the solver's captain will be rejected "
+                "unless the solver's captain has an injury/rotation flag (DOUBT_75/50/RULED_OUT). Leave captain_override null "
+                "when you agree with the solver's captain. "
+                "- Use EO only to settle close calls: in DEFEND prefer the higher-EO captain (stay with the pack); "
+                "in CHASE prefer the captain the rivals above you own less (that is how you gain ground). "
+                "- A vice-captain does NOT shield you from rival EO if your captain plays. "
+                "- NEVER assign the captaincy to a Goalkeeper or Defender. "
                 "PROJECTION TRACK RECORD: 'recent_performance' is the rolling gap between projected and actual team scores over 6-8 gameweeks (mean_bias > 0 means projections ran high). One gameweek is mostly luck, so never react to a single result. If status is PROJECTIONS_RUN_HIGH, treat small projected gains (especially those that need a hit) with extra scepticism; otherwise judge options on their merits. "
                 "If breaking news or injury intelligence reveals that any starter, squad member, or transfer target is injured, doubtful, or benched (e.g. risk level DOUBT_75/50/RULED_OUT or negative press conference report), you may issue a 'veto_player_ids' (list of their player IDs) to trigger a clean re-solve without them starting. "
                 "Provide your tactical rationale in EXACTLY two concise, impactful sentences balancing "
@@ -469,51 +591,42 @@ class AIDirector:
 
         chosen = candidates[chosen_idx].model_copy(deep=True)
 
-        # Process Captain Override with Safety Guardrails
+        # Captain override: allowed only when it does not give up projected points without a reason.
+        captain_applied: Optional[bool] = None
+        captain_note: Optional[str] = None
         if captain_override and isinstance(captain_override, str):
             target_norm = captain_override.strip().lower()
-            for p in chosen.starters:
-                if p.web_name.lower() == target_norm:
-                    # Guardrail 1: Defensive assets prohibited from captaincy
-                    has_outfield_attackers = any(s.element_type in (3, 4) for s in chosen.starters)
-                    if p.element_type in (1, 2) and has_outfield_attackers:
-                        logger.warning(
-                            f"AI Director captain override '{p.web_name}' rejected: "
-                            f"defensive assets (GKP/DEF) prohibited from holding the captaincy."
-                        )
-                        break
-
-                    # Guardrail 2: High-EO Shield Protection
-                    current_cap = chosen.captain
-                    shield_protected = False
-                    if current_cap and league_analysis and league_analysis.threat_matrix:
-                        gw_num = league_analysis.gameweek or 1
-                        if gw_num <= 28 and current_cap.injury_multiplier == 1.0:
-                            current_eo = league_analysis.raw_eo.get(current_cap.id, 0.0)
-                            if current_eo >= 80.0 and p.id != current_cap.id:
-                                logger.warning(
-                                    f"AI Director captain override '{p.web_name}' rejected: "
-                                    f"protecting high-EO shield {current_cap.web_name} ({current_eo:.1f}% EO)."
-                                )
-                                shield_protected = True
-                                break
-
-                    if not shield_protected:
-                        if current_cap:
-                            gain = (p.xp - current_cap.xp) * (2 if chosen.active_chip == "3xc" else 1)
-                            chosen.net_xp = round(chosen.net_xp + gain, 2)
-                        for s in chosen.starters:
-                            s.is_captain = (s.id == p.id)
-                        chosen.captain = p
-                        logger.info(f"AI Director overrode captain to: {p.web_name}")
-                    break
+            target = next((p for p in chosen.starters if p.web_name.lower() == target_norm), None)
+            if target is None:
+                captain_applied, captain_note = False, f"Rejected: {captain_override} is not in the starting XI."
+            else:
+                captain_applied, captain_note = review_captain_override(
+                    chosen, target, risk_mode=risk_mode, eo=eo, flagged_ids=flagged_ids, tolerance=tolerance)
+                if captain_applied and chosen.captain and chosen.captain.id != target.id:
+                    gain = (target.xp - chosen.captain.xp) * (2 if chosen.active_chip == "3xc" else 1)
+                    chosen.net_xp = round(chosen.net_xp + gain, 2)
+                if captain_applied:
+                    for s in chosen.starters:
+                        s.is_captain = (s.id == target.id)
+                    chosen.captain = target
+            log = logger.info if captain_applied else logger.warning
+            log(f"AI Director captain override '{captain_override}': {captain_note}")
 
         # Preserve a distinct deputy when the captain override promotes the existing one.
+        vice_applied: Optional[bool] = None
+        vice_note: Optional[str] = None
         vice = chosen.vice_captain
         if vice_captain_override and isinstance(vice_captain_override, str):
-            target = vice_captain_override.strip().lower()
-            vice = next((p for p in chosen.starters if p.web_name.lower() == target
-                         and not p.is_captain), vice)
+            target_norm = vice_captain_override.strip().lower()
+            wanted = next((p for p in chosen.starters if p.web_name.lower() == target_norm), None)
+            if wanted is None:
+                vice_applied, vice_note = False, f"Rejected: {vice_captain_override} is not in the starting XI."
+            elif wanted.is_captain:
+                vice_applied, vice_note = False, f"Rejected: {wanted.web_name} is the captain."
+            else:
+                vice, vice_applied, vice_note = wanted, True, f"Accepted: {wanted.web_name} is vice-captain."
+            if not vice_applied:
+                logger.warning(f"AI Director vice-captain override '{vice_captain_override}': {vice_note}")
         if vice is None or vice.id == chosen.captain.id:
             vice = max((p for p in chosen.starters if not p.is_captain), key=lambda p: p.xp)
         for starter in chosen.starters:
@@ -550,6 +663,10 @@ class AIDirector:
             news_alerts=news_alerts,
             captain_override=captain_override,
             vice_captain_override=vice_captain_override,
+            captain_override_applied=captain_applied,
+            captain_override_note=captain_note,
+            vice_captain_override_applied=vice_applied,
+            vice_captain_override_note=vice_note,
             veto_player_ids=veto_player_ids,
             veto_reason=veto_reason,
         )

@@ -283,6 +283,12 @@ def _append_decision_history(
         "predicted_net_xp": decision.projected_net_xp,
         "strategic_value_score": chosen.strategic_value_score,
         "rationale": decision.rationale,
+        "captain_override": decision.captain_override,
+        "captain_override_applied": decision.captain_override_applied,
+        "captain_override_note": decision.captain_override_note,
+        "vice_captain_override": decision.vice_captain_override,
+        "vice_captain_override_applied": decision.vice_captain_override_applied,
+        "vice_captain_override_note": decision.vice_captain_override_note,
         "actual_gw_score": None,  # Patched by post-deadline job
         "actual_overall_rank_change": None,
     })
