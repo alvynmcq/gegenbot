@@ -62,6 +62,21 @@ def limit_to_vetoes(director_decision: "DecisionOutput", solver_decision: "Decis
 
 
 FLAGGED_NEWS_LEVELS = ("DOUBT_75", "DOUBT_50", "RULED_OUT")
+VETO_NEWS_LEVELS = ("DOUBT_50", "RULED_OUT")
+
+
+def veto_supported(info: Optional[PlayerNewsIntel]) -> bool:
+    """Whether the news on record can justify an LLM veto (benching / not buying a player).
+
+    FPL's own flag (any status but available, or under 100% to play) or news that names the
+    player as ruled out / 50% counts. Web chatter alone (MONITOR, DOUBT_75) does not: in GW15
+    an old groin-rehab article and two Reddit threads would have benched a fit Haaland.
+    """
+    if info is None:
+        return False
+    chance = info.chance_of_playing_next_round
+    return (info.status not in ("a", "", None) or (chance is not None and chance < 100)
+            or info.risk_level in VETO_NEWS_LEVELS)
 
 
 def captain_switch_tolerance() -> float:
@@ -162,6 +177,9 @@ class DecisionOutput(BaseModel):
     vice_captain_override_note: Optional[str] = None
     veto_player_ids: Optional[List[int]] = Field(default_factory=list)
     veto_reason: Optional[str] = None
+    # LLM vetoes dropped because the news on record did not support them, and why.
+    rejected_veto_ids: List[int] = Field(default_factory=list)
+    veto_note: Optional[str] = None
 
 
 class AIDirector:
@@ -604,6 +622,24 @@ class AIDirector:
         raw_veto_ids = parsed.get("veto_player_ids") or []
         veto_player_ids = [int(pid) for pid in raw_veto_ids if str(pid).isdigit()]
         veto_reason = parsed.get("veto_reason")
+        rejected_veto_ids: List[int] = []
+        veto_note: Optional[str] = None
+        if news_intel is not None and veto_player_ids:
+            intel_map = news_intel if isinstance(news_intel, dict) else {
+                item.player_id: item for item in news_intel if hasattr(item, "player_id")}
+            rejected_veto_ids = [pid for pid in veto_player_ids if not veto_supported(intel_map.get(pid))]
+            if rejected_veto_ids:
+                veto_player_ids = [pid for pid in veto_player_ids if pid not in rejected_veto_ids]
+                described = []
+                for pid in rejected_veto_ids:
+                    info = intel_map.get(pid)
+                    described.append(f"{info.web_name} (FPL {info.chance_of_playing_next_round if info.chance_of_playing_next_round is not None else 100}%, "
+                                     f"news {info.risk_level})" if info else f"player {pid} (no news on record)")
+                veto_note = ("Rejected veto: " + ", ".join(described)
+                             + " — FPL does not flag them and no news names them as out or 50%.")
+                logger.warning(f"AI Director {veto_note}")
+                if not veto_player_ids:
+                    veto_reason = None
 
         chosen = candidates[chosen_idx].model_copy(deep=True)
 
@@ -685,5 +721,7 @@ class AIDirector:
             vice_captain_override_note=vice_note,
             veto_player_ids=veto_player_ids,
             veto_reason=veto_reason,
+            rejected_veto_ids=rejected_veto_ids,
+            veto_note=veto_note,
         )
 

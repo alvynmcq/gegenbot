@@ -313,6 +313,9 @@ def _append_decision_history(
         "vice_captain_override": decision.vice_captain_override,
         "vice_captain_override_applied": decision.vice_captain_override_applied,
         "vice_captain_override_note": decision.vice_captain_override_note,
+        "veto_player_ids": decision.veto_player_ids,
+        "rejected_veto_ids": decision.rejected_veto_ids,
+        "veto_note": decision.veto_note,
         "actual_gw_score": None,  # Patched by post-deadline job
         "actual_overall_rank_change": None,
     })
@@ -1346,6 +1349,29 @@ def _alert_if_snapshot_missing(events: List[Dict[str, Any]], gw_id: int) -> bool
     return True
 
 
+EXECUTION_FINAL_WARNING_MINUTES = 30
+
+
+def _execution_failure_alert(gw_id: int, result: Dict[str, Any], minutes_left: float,
+                             sent: Set[tuple]) -> Optional[str]:
+    """Telegram text for a failed pre-deadline run, or None if this alert was already sent.
+
+    One alert on the first failure, and one last warning inside the final half hour, so
+    a run that keeps failing is noticed while there is still time to set the team by hand.
+    """
+    stage = "final" if minutes_left <= EXECUTION_FINAL_WARNING_MINUTES else "first"
+    if (gw_id, stage) in sent or (stage == "final" and minutes_left <= 0):
+        return None
+    sent.add((gw_id, stage))
+    sent.add((gw_id, "first"))
+    reason = result.get("execution_error") or result.get("error") or result.get("status") or "unknown"
+    if stage == "final":
+        return (f"🚨 GW{gw_id} has still not been submitted, {minutes_left:.0f} minutes before the deadline "
+                f"({reason}). Set your team by hand, or FPL keeps last week's.")
+    return (f"⚠️ GW{gw_id} pre-deadline run failed ({reason}). Retrying until the deadline; "
+            f"{minutes_left:.0f} minutes left.")
+
+
 def run_daemon(client: FPLClient):
     """
     Continuous background daemon scheduler.
@@ -1357,6 +1383,7 @@ def run_daemon(client: FPLClient):
     last_auth_keepalive: float = 0.0
     auth_alert_sent = False
     review_reminders: Set[tuple] = set()
+    failure_alerts: Set[tuple] = set()
 
     while True:
         try:
@@ -1415,9 +1442,19 @@ def run_daemon(client: FPLClient):
             # Trigger T-90m Pre-Deadline Execution
             if 0 < delta_minutes <= 90 and gw_id not in executed_gameweeks:
                 logger.info(f"⚡ T-90m threshold reached for GW{gw_id}! Triggering squad optimization & execution...")
-                result = run_pipeline(client, dry_run=False, execute=True)
+                try:
+                    result = run_pipeline(client, dry_run=False, execute=True)
+                except Exception as exc:
+                    logger.exception("GW%s pre-deadline run crashed", gw_id)
+                    result = {"status": "crashed", "error": f"{type(exc).__name__}: {exc}"[:300]}
                 if result.get("status") == "success":
                     executed_gameweeks.add(gw_id)
+                    if (gw_id, "first") in failure_alerts:
+                        TelegramNotifier().send_message(f"✅ GW{gw_id} submitted after an earlier failure.")
+                else:
+                    alert = _execution_failure_alert(gw_id, result, delta_minutes, failure_alerts)
+                    if alert:
+                        TelegramNotifier().send_message(alert)
 
             # Trigger T+5m Post-Deadline Scan
             if -180 <= delta_minutes <= -5 and gw_id not in post_scanned_gameweeks:

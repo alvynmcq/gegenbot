@@ -279,3 +279,36 @@ def test_deadline_is_rechecked_between_transfer_and_lineup(tmp_path, plan, clien
     assert json.loads(path.read_text())["stage"] == "transfers_done"
     client.post_transfers.assert_called_once()
     client.post_lineup.assert_not_called()
+
+
+def test_failed_pre_deadline_run_alerts_once_then_once_more_near_the_deadline():
+    from src.main import _execution_failure_alert
+    sent = set()
+    crash = {"status": "crashed", "error": "KeyError: 'rival'"}
+    first = _execution_failure_alert(15, crash, 88.0, sent)
+    assert "GW15 pre-deadline run failed (KeyError: 'rival')" in first
+    assert _execution_failure_alert(15, crash, 60.0, sent) is None
+    final = _execution_failure_alert(15, {"status": "execution_failed", "execution_error": "auth"}, 29.0, sent)
+    assert "still not been submitted" in final and "(auth)" in final
+    assert _execution_failure_alert(15, crash, 10.0, sent) is None
+    assert _execution_failure_alert(16, crash, 25.0, sent).startswith("🚨 GW16")  # first failure already late
+
+
+def test_daemon_alerts_when_the_pre_deadline_run_crashes(monkeypatch):
+    import datetime as dt
+    import src.main as main
+    deadline = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    client = MagicMock()
+    client.get_bootstrap_static.return_value = {"events": [{"id": 15, "deadline_time": deadline, "finished": False,
+                                                            "is_current": False, "is_next": True}]}
+    sent = []
+    notifier = MagicMock()
+    notifier.return_value.send_message.side_effect = lambda text, *a, **k: sent.append(text)
+
+    def stop(_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(main.time, "sleep", stop)
+    monkeypatch.setattr(main, "run_pipeline", MagicMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(main, "TelegramNotifier", notifier)
+    main.run_daemon(client)
+    assert any("GW15 pre-deadline run failed (RuntimeError: boom)" in text for text in sent)

@@ -233,3 +233,33 @@ def test_director_target_turns_the_composite_rival_into_ownership_percentages():
         "name": "managers near rank 100,000", "objective": "overall_rank", "eo": {411: 150.0, 366: 60.0}}
     assert director_target(None, "overall_rank") is None
     assert director_target({"name": "x", "rival": {}}, "overall_rank") is None
+
+
+def _intel(pid, name, risk, status="a", chance=100):
+    return PlayerNewsIntel(player_id=pid, web_name=name, team_name="T", status=status,
+                           chance_of_playing_next_round=chance, risk_level=risk)
+
+
+def test_llm_veto_needs_fpl_flag_or_named_out_news():
+    """GW15 dry run: old groin-rehab chatter (MONITOR, FPL 100%) vetoed a fit Haaland."""
+    news = {HAALAND: _intel(HAALAND, "Haaland", "MONITOR"),
+            480: _intel(480, "Gibbs-White", "MONITOR"),
+            368: _intel(368, "Szoboszlai", "RULED_OUT"),
+            WIRTZ: _intel(WIRTZ, "Wirtz", "DOUBT_75", status="d", chance=75)}
+    decision, _ = _decide(_squad(), {"veto_player_ids": [368, 480, HAALAND, WIRTZ, 999],
+                                     "veto_reason": "groin rehab"}, news_intel=news)
+    assert decision.veto_player_ids == [368, WIRTZ]
+    assert decision.rejected_veto_ids == [480, HAALAND, 999]
+    assert "Haaland (FPL 100%, news MONITOR)" in decision.veto_note
+    assert "player 999 (no news on record)" in decision.veto_note
+
+
+def test_all_vetoes_rejected_clears_the_reason():
+    decision, _ = _decide(_squad(), {"veto_player_ids": [HAALAND], "veto_reason": "groin"},
+                          news_intel={HAALAND: _intel(HAALAND, "Haaland", "MONITOR")})
+    assert decision.veto_player_ids == [] and decision.veto_reason is None
+
+
+def test_vetoes_pass_through_when_no_news_was_gathered():
+    decision, _ = _decide(_squad(), {"veto_player_ids": [HAALAND], "veto_reason": "late test"})
+    assert decision.veto_player_ids == [HAALAND] and decision.rejected_veto_ids == []
