@@ -258,12 +258,10 @@ class NewsTracker:
             except Exception:
                 pass
 
-        # Search results often cover teammates or other clubs. For a player FPL lists
-        # as fully available, only snippets that actually name them may raise their risk.
-        if risk == "CLEARED":
-            relevant_snippets = [s for s in snippets if self._mentions_player(s, web_name)]
-        else:
-            relevant_snippets = snippets
+        # Search results often cover teammates or other clubs. Only snippets that actually
+        # name the player may change their risk, whatever FPL already says about them:
+        # a teammate's "surgery" must not turn a 75% doubt into ruled out.
+        relevant_snippets = [s for s in snippets if self._mentions_player(s, web_name)]
         combined_text = " ".join([official_fpl_news] + relevant_snippets)
         sentiment = self._compute_sentiment(combined_text) if combined_text.strip() else 0.0
 

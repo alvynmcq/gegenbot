@@ -402,7 +402,7 @@ def test_news_tracker_backwards_compatibility_for_tavily_key(monkeypatch):
 def test_news_tracker_escalates_to_ruled_out_on_severe_snippets():
     tracker = NewsTracker(enable_web_search=False)
     # Even if official FPL status is 'd' (75% chance), severe snippet escalates to RULED_OUT
-    with patch.object(tracker, "_search_web_snippets", return_value=["Manager confirms striker ruled out with sprained knee ligaments"]):
+    with patch.object(tracker, "_search_web_snippets", return_value=["Manager confirms João Pedro ruled out with sprained knee ligaments"]):
         intel = tracker.build_player_intel(
             player_id=165,
             web_name="João Pedro",
@@ -534,3 +534,21 @@ def test_news_tracker_ignores_snippets_about_other_players():
     with patch.object(tracker, "_search_web_snippets", return_value=relevant):
         intel = tracker.build_player_intel(166, "N.Jackson", "Aston Villa", status="a", is_focal=True)
     assert intel.risk_level == "RULED_OUT"
+
+
+def test_unrelated_snippets_cannot_escalate_an_already_flagged_player():
+    """GW9 2026-27: Chelsea search results about Lacroix, James and Joao Pedro ruled out Henderson."""
+    tracker = NewsTracker()
+    gw9 = [
+        "19 hours ago \u00b7 Xabi Alonso does not expect Maxence Lacroix to return to action before the international break due to a hamstring issue",
+        "1 day ago \u00b7 Chelsea FC captain Reece James is out for three months following a significant knee surgery.",
+        "[r/FantasyPL] Xabi Alonso with bad news on Joao Pedro's injury: thigh injury, out a few weeks.",
+    ]
+    with patch.object(tracker, "_search_web_snippets", return_value=gw9):
+        available = tracker.build_player_intel(101, "Henderson", "Chelsea", status="a",
+                                               chance_of_playing_next_round=100, is_focal=True)
+        doubtful = tracker.build_player_intel(101, "Henderson", "Chelsea", status="d",
+                                              chance_of_playing_next_round=75,
+                                              official_fpl_news="Illness - 75% chance of playing", is_focal=True)
+    assert available.risk_level == "CLEARED" and available.live_search_snippets == []
+    assert doubtful.risk_level == "DOUBT_75" and doubtful.live_search_snippets == []
