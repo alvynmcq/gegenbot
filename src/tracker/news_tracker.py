@@ -11,6 +11,19 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger(__name__)
 
 
+
+# Firecrawl retired /v1 on 2026-12-10; v2 nests web results under data.web.
+FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
+
+
+def _firecrawl_web_results(payload) -> list:
+    """Return the web results of a Firecrawl v2 search response."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, dict):
+        web = data.get("web")
+        return web if isinstance(web, list) else []
+    return []
+
 class PlayerNewsIntel(BaseModel):
     """Structured injury, news, and press conference intelligence for an individual player."""
     player_id: int
@@ -112,7 +125,7 @@ class NewsTracker:
             # 1a. Club press conference & team news
             try:
                 resp = requests.post(
-                    "https://api.firecrawl.dev/v1/search",
+                    FIRECRAWL_SEARCH_URL,
                     headers={
                         "Authorization": f"Bearer {self.firecrawl_api_key}",
                         "Content-Type": "application/json",
@@ -127,7 +140,7 @@ class NewsTracker:
                 if resp.status_code == 200:
                     firecrawl_healthy = True
                     data = resp.json()
-                    results = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                    results = _firecrawl_web_results(data)
                     for r in results:
                         if isinstance(r, dict):
                             raw_content = r.get("description") or r.get("markdown") or r.get("snippet") or r.get("title") or ""
@@ -144,7 +157,7 @@ class NewsTracker:
                     try:
                         reddit_query = f"site:reddit.com/r/{sub} {player_name} injury OR press conference OR ruled out OR leak"
                         r_resp = requests.post(
-                            "https://api.firecrawl.dev/v1/search",
+                            FIRECRAWL_SEARCH_URL,
                             headers={
                                 "Authorization": f"Bearer {self.firecrawl_api_key}",
                                 "Content-Type": "application/json",
@@ -158,7 +171,7 @@ class NewsTracker:
                         )
                         if r_resp.status_code == 200:
                             r_data = r_resp.json()
-                            r_results = r_data.get("data", []) if isinstance(r_data, dict) else (r_data if isinstance(r_data, list) else [])
+                            r_results = _firecrawl_web_results(r_data)
                             for r in r_results:
                                 if isinstance(r, dict):
                                     title = (r.get("title") or "").strip()

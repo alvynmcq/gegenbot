@@ -313,13 +313,15 @@ def test_news_tracker_firecrawl_search_success():
 
     mock_firecrawl_resp = {
         "success": True,
-        "data": [
-            {
-                "url": "https://example.com/saka-news",
-                "title": "Saka Training Update",
-                "description": "Bukayo Saka completed full first-team training on Friday and Mikel Arteta confirmed he is ready to start.",
-            }
-        ],
+        "data": {
+            "web": [
+                {
+                    "url": "https://example.com/saka-news",
+                    "title": "Saka Training Update",
+                    "description": "Bukayo Saka completed full first-team training on Friday and Mikel Arteta confirmed he is ready to start.",
+                }
+            ]
+        },
     }
 
     with patch("requests.post") as mock_post:
@@ -340,6 +342,8 @@ def test_news_tracker_firecrawl_search_success():
         call2_kwargs = mock_post.call_args_list[1][1]
         assert call1_kwargs["json"]["query"] == "Saka Arsenal press conference team news injury update"
         assert "site:reddit.com/r/FantasyPL Saka" in call2_kwargs["json"]["query"]
+        for call in mock_post.call_args_list:
+            assert call[0][0] == "https://api.firecrawl.dev/v2/search"
 
 
 def test_news_tracker_reddit_disabled():
@@ -348,7 +352,7 @@ def test_news_tracker_reddit_disabled():
     with patch("requests.post") as mock_post:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = {"data": [{"title": "News", "description": "Fit"}]}
+        mock_resp.json.return_value = {"success": True, "data": {"web": [{"title": "News", "description": "Fit"}]}}
         mock_post.return_value = mock_resp
 
         snippets = tracker._search_web_snippets("Saka", "Arsenal")
