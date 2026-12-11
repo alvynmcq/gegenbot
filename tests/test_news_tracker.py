@@ -556,3 +556,50 @@ def test_unrelated_snippets_cannot_escalate_an_already_flagged_player():
                                               official_fpl_news="Illness - 75% chance of playing", is_focal=True)
     assert available.risk_level == "CLEARED" and available.live_search_snippets == []
     assert doubtful.risk_level == "DOUBT_75" and doubtful.live_search_snippets == []
+
+
+def test_stale_absence_snippet_is_dropped_for_a_player_who_just_played():
+    """GW15 2026-27: an old 'without Haaland for an indefinite period' headline reached the alerts
+    while FPL had him fully fit after 90 minutes in GW14."""
+    tracker = NewsTracker()
+    stale = [
+        "Manchester City will be without Erling Haaland for an indefinite period and faces a fight to play again",
+        "[r/FantasyPL] GW14 deadline thread: I'm captaining Haaland again.",
+        "Haaland ruled out with a torn hamstring.",
+    ]
+    with patch.object(tracker, "_search_web_snippets", return_value=stale):
+        played = tracker.build_player_intel(411, "Haaland", "Man City", status="a",
+                                            chance_of_playing_next_round=100, is_focal=True,
+                                            played_last_gw=True)
+        did_not_play = tracker.build_player_intel(411, "Haaland", "Man City", status="a",
+                                                  chance_of_playing_next_round=100, is_focal=True)
+    assert played.risk_level == "CLEARED"
+    assert played.live_search_snippets == ["[r/FantasyPL] GW14 deadline thread: I'm captaining Haaland again."]
+    # Without last-gameweek minutes the snippets still count, as before.
+    assert did_not_play.risk_level == "RULED_OUT"
+
+
+def test_absence_snippets_still_count_when_fpl_has_flagged_the_player():
+    """A player who played last week but now carries an FPL flag keeps his snippets."""
+    tracker = NewsTracker()
+    snippets = ["Slot confirms Salah will miss the weekend with a knock."]
+    with patch.object(tracker, "_search_web_snippets", return_value=snippets):
+        intel = tracker.build_player_intel(328, "M.Salah", "Liverpool", status="d",
+                                           chance_of_playing_next_round=75,
+                                           official_fpl_news="Knock - 75% chance of playing",
+                                           is_focal=True, played_last_gw=True)
+    assert intel.risk_level == "RULED_OUT"
+    assert intel.live_search_snippets == snippets
+
+
+def test_extract_focal_players_passes_last_gameweek_minutes():
+    tracker = NewsTracker()
+    bootstrap = {
+        "teams": [{"id": 13, "name": "Man City"}],
+        "elements": [{"id": 411, "web_name": "Haaland", "team": 13, "status": "a",
+                      "news": "", "chance_of_playing_next_round": 100}],
+    }
+    with patch.object(tracker, "_search_web_snippets",
+                      return_value=["City will be without Haaland for an indefinite period."]):
+        intel = tracker.extract_focal_players_from_bootstrap(bootstrap, {411}, played_last_gw={411})
+    assert intel[411].risk_level == "CLEARED" and intel[411].live_search_snippets == []

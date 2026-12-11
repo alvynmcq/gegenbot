@@ -12,6 +12,13 @@ logger = logging.getLogger(__name__)
 
 
 
+# Phrases that say a player will not play. Any of them in a search snippet can rule him out.
+SEVERE_PHRASES = ["ruled out", "will miss", "out of action", "surgery", "broken", "fracture", "torn",
+                  "not available", "sidelined"]
+# Wider absence wording, used only to spot stale snippets about a player who is plainly playing.
+ABSENCE_PHRASES = SEVERE_PHRASES + ["without", "indefinite", "out for", "miss", "injur", "unavailable"]
+
+
 # Firecrawl retired /v1 on 2026-12-10; v2 nests web results under data.web.
 FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
 
@@ -252,6 +259,7 @@ class NewsTracker:
         news_added: Optional[str] = None,
         fetch_live_web: bool = True,
         is_focal: bool = False,
+        played_last_gw: bool = False,
     ) -> PlayerNewsIntel:
         """Create a PlayerNewsIntel record with live search grounding if warranted."""
         risk = self._determine_risk_level(status, chance_of_playing_next_round, official_fpl_news)
@@ -275,14 +283,25 @@ class NewsTracker:
         # name the player may change their risk, whatever FPL already says about them:
         # a teammate's "surgery" must not turn a 75% doubt into ruled out.
         relevant_snippets = [s for s in snippets if self._mentions_player(s, web_name)]
+
+        # GW15 2026-27: an undated "City will be without Haaland for an indefinite period" snippet
+        # reached the alerts while FPL had him fully fit, after 90 minutes in GW14. When FPL shows
+        # no concern and the player played in the last gameweek, a snippet saying he is out is
+        # old news, so it is dropped rather than shown or allowed to rule him out.
+        fully_available = (status == "a" and not official_fpl_news
+                           and chance_of_playing_next_round in (None, 100))
+        if played_last_gw and fully_available:
+            relevant_snippets = [
+                s for s in relevant_snippets
+                if self._compute_sentiment(s) >= 0 and not any(p in s.lower() for p in ABSENCE_PHRASES)
+            ]
         combined_text = " ".join([official_fpl_news] + relevant_snippets)
         sentiment = self._compute_sentiment(combined_text) if combined_text.strip() else 0.0
 
         # If live snippets indicate definitive breaking news, adjust risk level
         if relevant_snippets:
             # Check for strong negative sentiment or explicit absence phrases
-            severe_phrases = ["ruled out", "will miss", "out of action", "surgery", "broken", "fracture", "torn", "not available", "sidelined"]
-            has_severe = any(p in combined_text.lower() for p in severe_phrases)
+            has_severe = any(p in combined_text.lower() for p in SEVERE_PHRASES)
             if has_severe or sentiment <= -0.75:
                 risk = "RULED_OUT"
             elif risk == "CLEARED" and sentiment < 0:
@@ -306,6 +325,7 @@ class NewsTracker:
         self,
         bootstrap_data: Dict[str, Any],
         focal_player_ids: Optional[Set[int]] = None,
+        played_last_gw: Optional[Set[int]] = None,
     ) -> Dict[int, PlayerNewsIntel]:
         """
         Scan bootstrap elements for player news.
@@ -338,6 +358,7 @@ class NewsTracker:
                     news_added=news_added,
                     fetch_live_web=is_focal,
                     is_focal=is_focal,
+                    played_last_gw=p_id in (played_last_gw or ()),
                 )
                 intel_map[p_id] = intel
 

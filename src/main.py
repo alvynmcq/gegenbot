@@ -438,6 +438,28 @@ def _rolling_projection_error(
     return summary
 
 
+def _played_last_gameweek(client: FPLClient, events: List[Dict[str, Any]], gw_id: int,
+                          season: Optional[str]) -> Set[int]:
+    """IDs of players with minutes in the latest finished gameweek before ``gw_id``.
+
+    Read from the points model's event_live cache when it is there. Empty on any failure,
+    which leaves the news tracker trusting search snippets as before.
+    """
+    finished = [e["id"] for e in events
+                if type(e.get("id")) is int and e["id"] < gw_id and e.get("finished")]
+    if not finished:
+        return set()
+    last = max(finished)
+    try:
+        path = Path(os.getenv("STATE_DIR", "data")) / "event_live" / str(season) / f"gw{last:02}.json"
+        feed = json.loads(path.read_text(encoding="utf-8")) if season and path.exists() else client.get_event_live(last)
+        return {el["id"] for el in feed.get("elements", [])
+                if float((el.get("stats") or {}).get("minutes") or 0) > 0}
+    except Exception as exc:
+        logger.warning("Could not load GW%s minutes for news checks (%s)", last, type(exc).__name__)
+        return set()
+
+
 def run_pipeline(
     client: FPLClient,
     dry_run: bool = True,
@@ -1044,6 +1066,7 @@ def run_pipeline(
     news_intel = news_tracker.extract_focal_players_from_bootstrap(
         bootstrap_data=bootstrap,
         focal_player_ids=focal_player_ids,
+        played_last_gw=_played_last_gameweek(client, events, gw_id, season),
     )
 
     recent_performance = _rolling_projection_error()
