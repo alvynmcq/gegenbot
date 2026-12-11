@@ -603,3 +603,24 @@ def test_extract_focal_players_passes_last_gameweek_minutes():
                       return_value=["City will be without Haaland for an indefinite period."]):
         intel = tracker.extract_focal_players_from_bootstrap(bootstrap, {411}, played_last_gw={411})
     assert intel[411].risk_level == "CLEARED" and intel[411].live_search_snippets == []
+
+
+def test_news_alerts_skip_cleared_players_with_only_search_snippets():
+    """GW15 2026-27: a junk 'Leicester City's manager, Harvey Barnes' snippet put a 🚨 on a fit Barnes."""
+    director = AIDirector(api_key="")
+    barnes = _create_mock_player(20, "Barnes", is_captain=True)
+    saka = _create_mock_player(10, "Saka", is_vc=True)
+    cand = CandidateSquad(
+        name="Candidate 1", transfers_count=0, transfers=[], starters=[barnes, saka], bench=[],
+        captain=barnes, vice_captain=saka, formation="3-5-2", gross_xp=15.0, hit_cost=0,
+        net_xp=15.0, total_cost_m=80.0, bank_remaining_m=1.0,
+    )
+    news_intel = {
+        20: PlayerNewsIntel(player_id=20, web_name="Barnes", team_name="Newcastle", risk_level="CLEARED",
+                            live_search_snippets=["Leicester City's manager, Harvey Barnes, at a press conference"]),
+        10: PlayerNewsIntel(player_id=10, web_name="Saka", team_name="Arsenal", status="d",
+                            chance_of_playing_next_round=75, official_fpl_news="Muscle fatigue",
+                            risk_level="DOUBT_75"),
+    }
+    alerts = director._extract_candidate_news_alerts(cand, news_intel)
+    assert len(alerts) == 1 and alerts[0].startswith("Saka (Arsenal) - Risk: DOUBT_75")

@@ -233,7 +233,9 @@ class AIDirector:
             seen_ids.add(p.id)
             if p.id in intel_by_id:
                 info = intel_by_id[p.id]
-                if info.risk_level != "CLEARED" or info.official_fpl_news or info.live_search_snippets:
+                # A cleared player with no FPL news is not an alert, whatever search turned up:
+                # GW15 2026-27 put a 🚨 on Barnes for an unrelated "Leicester manager" snippet.
+                if info.risk_level != "CLEARED" or info.official_fpl_news:
                     alerts.append(info.summary())
 
         return alerts
