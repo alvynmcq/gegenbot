@@ -18,6 +18,20 @@ SEVERE_PHRASES = ["ruled out", "will miss", "out of action", "surgery", "broken"
 # Wider absence wording, used only to spot stale snippets about a player who is plainly playing.
 ABSENCE_PHRASES = SEVERE_PHRASES + ["without", "indefinite", "out for", "miss", "injur", "unavailable"]
 
+# Search results sometimes open with their age ("19 hours ago · ..."); most carry no date.
+_SNIPPET_AGE = re.compile(r"^\W*(\d+|an?|one)\s+(minute|min|hour|hr|day|week)s?\s+ago\b", re.IGNORECASE)
+_AGE_UNIT_HOURS = {"minute": 1 / 60, "min": 1 / 60, "hour": 1, "hr": 1, "day": 24, "week": 168}
+
+
+def snippet_age_hours(snippet: str) -> Optional[float]:
+    """Hours since a search snippet was published, from a leading "N hours ago", else None."""
+    match = _SNIPPET_AGE.match(snippet)
+    if not match:
+        return None
+    count = match.group(1).lower()
+    number = 1 if count in ("a", "an", "one") else int(count)
+    return number * _AGE_UNIT_HOURS[match.group(2).lower()]
+
 
 # Firecrawl retired /v1 on 2026-12-10; v2 nests web results under data.web.
 FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
@@ -259,9 +273,13 @@ class NewsTracker:
         news_added: Optional[str] = None,
         fetch_live_web: bool = True,
         is_focal: bool = False,
-        played_last_gw: bool = False,
+        played_last_gw: Optional[bool] = None,
     ) -> PlayerNewsIntel:
-        """Create a PlayerNewsIntel record with live search grounding if warranted."""
+        """Create a PlayerNewsIntel record with live search grounding if warranted.
+
+        ``played_last_gw``: True if he had minutes in the last finished gameweek, False if
+        not, None if unknown (search snippets are then trusted as before).
+        """
         risk = self._determine_risk_level(status, chance_of_playing_next_round, official_fpl_news)
         snippets: List[str] = []
 
@@ -294,6 +312,22 @@ class NewsTracker:
             relevant_snippets = [
                 s for s in relevant_snippets
                 if self._compute_sentiment(s) >= 0 and not any(p in s.lower() for p in ABSENCE_PHRASES)
+            ]
+
+        # GW16 2026-27: Van Hecke missed GW15 ill; FPL then rated him 75% for GW16, but
+        # undated "Van Hecke misses Hull clash" reports of that GW15 absence ruled him out
+        # and the Director vetoed him as "ruled out". When FPL has put a figure on a player
+        # who missed the last gameweek, absence reports are most likely about that missed
+        # game, which FPL has already assessed. They are dropped unless dated after FPL's
+        # update, so FPL's figure stands. A player who played keeps them (a fresh knock).
+        fpl_assessed = chance_of_playing_next_round is not None and 0 < chance_of_playing_next_round < 100
+        if played_last_gw is False and fpl_assessed:
+            def newer_than_fpl(s: str) -> bool:
+                age = snippet_age_hours(s)
+                return age is not None and freshness_hours is not None and age < freshness_hours
+            relevant_snippets = [
+                s for s in relevant_snippets
+                if newer_than_fpl(s) or not any(p in s.lower() for p in ABSENCE_PHRASES)
             ]
         combined_text = " ".join([official_fpl_news] + relevant_snippets)
         sentiment = self._compute_sentiment(combined_text) if combined_text.strip() else 0.0
@@ -358,7 +392,7 @@ class NewsTracker:
                     news_added=news_added,
                     fetch_live_web=is_focal,
                     is_focal=is_focal,
-                    played_last_gw=p_id in (played_last_gw or ()),
+                    played_last_gw=None if played_last_gw is None else p_id in played_last_gw,
                 )
                 intel_map[p_id] = intel
 

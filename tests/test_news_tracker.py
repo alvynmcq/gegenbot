@@ -624,3 +624,72 @@ def test_news_alerts_skip_cleared_players_with_only_search_snippets():
     }
     alerts = director._extract_candidate_news_alerts(cand, news_intel)
     assert len(alerts) == 1 and alerts[0].startswith("Saka (Arsenal) - Risk: DOUBT_75")
+
+
+GW15_VAN_HECKE = [
+    "# Roberto De Zerbi issues double Spurs injury update as stars miss Hull clash Jan Paul van Hecke "
+    "and Sandro Tonali both miss out on the matchday squad for trip to Humberside",
+    "[r/FantasyPL] [BBC] De Zerbi: Van Hecke out with illness, Tonali misses after feeling pain.",
+]
+
+
+def _van_hecke(tracker, snippets, played_last_gw, hours_since_fpl=39):
+    import datetime
+    added = (datetime.datetime.now(datetime.timezone.utc)
+             - datetime.timedelta(hours=hours_since_fpl)).isoformat()
+    with patch.object(tracker, "_search_web_snippets", return_value=snippets):
+        return tracker.build_player_intel(112, "Van Hecke", "Spurs", status="d",
+                                          chance_of_playing_next_round=75,
+                                          official_fpl_news="Illness - 75% chance of playing",
+                                          news_added=added, is_focal=True,
+                                          played_last_gw=played_last_gw)
+
+
+def test_reports_of_the_missed_gameweek_cannot_overrule_fpls_later_figure():
+    """GW16 2026-27: Van Hecke missed GW15 ill and FPL then rated him 75%, but reports of
+    the GW15 absence ruled him out and the Director vetoed him as 'ruled out'."""
+    intel = _van_hecke(NewsTracker(), GW15_VAN_HECKE, played_last_gw=False)
+    assert intel.risk_level == "DOUBT_75"
+    assert intel.live_search_snippets == []
+
+
+def test_a_report_dated_after_fpls_update_still_rules_him_out():
+    fresh = ["5 hours ago · De Zerbi confirms Van Hecke is ruled out of Saturday's game."]
+    intel = _van_hecke(NewsTracker(), GW15_VAN_HECKE + fresh, played_last_gw=False)
+    assert intel.risk_level == "RULED_OUT"
+    assert intel.live_search_snippets == fresh
+    # Older than FPL's update: it is the same old news.
+    stale = ["3 days ago · De Zerbi confirms Van Hecke is ruled out."]
+    assert _van_hecke(NewsTracker(), stale, played_last_gw=False).risk_level == "DOUBT_75"
+
+
+def test_absence_reports_still_count_when_last_gameweek_minutes_are_unknown():
+    assert _van_hecke(NewsTracker(), GW15_VAN_HECKE, played_last_gw=None).risk_level == "RULED_OUT"
+
+
+def test_extract_focal_players_treats_missing_minutes_as_unknown():
+    tracker = NewsTracker()
+    bootstrap = {
+        "teams": [{"id": 18, "name": "Spurs"}],
+        "elements": [{"id": 112, "web_name": "Van Hecke", "team": 18, "status": "d",
+                      "news": "Illness - 75% chance of playing", "chance_of_playing_next_round": 75}],
+    }
+    with patch.object(tracker, "_search_web_snippets", return_value=GW15_VAN_HECKE):
+        unknown = tracker.extract_focal_players_from_bootstrap(bootstrap, {112}, played_last_gw=None)
+        missed = tracker.extract_focal_players_from_bootstrap(bootstrap, {112}, played_last_gw=set())
+    assert unknown[112].risk_level == "RULED_OUT"
+    assert missed[112].risk_level == "DOUBT_75"
+
+
+@pytest.mark.parametrize("snippet, hours", [
+    ("19 hours ago · Xabi Alonso does not expect Lacroix back", 19),
+    ("1 day ago · Chelsea captain Reece James is out", 24),
+    ("an hour ago - Slot press conference", 1),
+    ("30 minutes ago: team news", 0.5),
+    ("2 weeks ago · surgery", 336),
+    ("Van Hecke out with illness", None),
+    ("He was out 3 days ago", None),
+])
+def test_snippet_age_reads_a_leading_age_only(snippet, hours):
+    from src.tracker.news_tracker import snippet_age_hours
+    assert snippet_age_hours(snippet) == hours

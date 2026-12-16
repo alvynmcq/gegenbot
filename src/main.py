@@ -17,7 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from dotenv import load_dotenv
 
-from src.agent.director import AIDirector, DecisionOutput, director_mode, limit_to_vetoes
+from src.agent.director import AIDirector, DecisionOutput, describe_news, director_mode, limit_to_vetoes
 from src.engine import sampling
 from src.engine.horizon import add_horizon_candidate
 from src.api.auth import FPLAuth
@@ -439,16 +439,17 @@ def _rolling_projection_error(
 
 
 def _played_last_gameweek(client: FPLClient, events: List[Dict[str, Any]], gw_id: int,
-                          season: Optional[str]) -> Set[int]:
+                          season: Optional[str]) -> Optional[Set[int]]:
     """IDs of players with minutes in the latest finished gameweek before ``gw_id``.
 
-    Read from the points model's event_live cache when it is there. Empty on any failure,
-    which leaves the news tracker trusting search snippets as before.
+    Read from the points model's event_live cache when it is there. None when unknown
+    (no finished gameweek or any failure), which leaves the news tracker trusting search
+    snippets as before.
     """
     finished = [e["id"] for e in events
                 if type(e.get("id")) is int and e["id"] < gw_id and e.get("finished")]
     if not finished:
-        return set()
+        return None
     last = max(finished)
     try:
         path = Path(os.getenv("STATE_DIR", "data")) / "event_live" / str(season) / f"gw{last:02}.json"
@@ -457,7 +458,7 @@ def _played_last_gameweek(client: FPLClient, events: List[Dict[str, Any]], gw_id
                 if float((el.get("stats") or {}).get("minutes") or 0) > 0}
     except Exception as exc:
         logger.warning("Could not load GW%s minutes for news checks (%s)", last, type(exc).__name__)
-        return set()
+        return None
 
 
 def run_pipeline(
@@ -1111,7 +1112,7 @@ def run_pipeline(
                     )
                     auto_veto_ids.add(s.id)
                     if not decision.veto_reason:
-                        decision.veto_reason = f"Automated safety veto: {s.web_name} flagged with injury risk ({s_intel.risk_level})."
+                        decision.veto_reason = f"Automated safety veto: {describe_news(s_intel)}."
 
     if auto_veto_ids:
         decision.veto_player_ids = list(auto_veto_ids)

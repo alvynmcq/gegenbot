@@ -79,6 +79,19 @@ def veto_supported(info: Optional[PlayerNewsIntel]) -> bool:
             or info.risk_level in VETO_NEWS_LEVELS)
 
 
+def describe_news(info: PlayerNewsIntel) -> str:
+    """What the news on record says about a player, in FPL's own terms.
+
+    Used as the veto reason instead of the LLM's wording: in a GW16 2026-27 dry run the
+    Director called Van Hecke "ruled out" while FPL had him at 75%.
+    """
+    chance = info.chance_of_playing_next_round
+    fpl = f"FPL {chance if chance is not None else 100}% to play"
+    if info.official_fpl_news:
+        fpl += f" ({info.official_fpl_news})"
+    return f"{info.web_name}: {fpl}, news {info.risk_level}"
+
+
 def captain_switch_tolerance() -> float:
     """Most projected points an LLM captain switch may give up without a fitness reason."""
     try:
@@ -525,6 +538,8 @@ class AIDirector:
                 "- NEVER assign the captaincy to a Goalkeeper or Defender. "
                 "PROJECTION TRACK RECORD: 'recent_performance' is the rolling gap between projected and actual team scores over 6-8 gameweeks (mean_bias > 0 means projections ran high). One gameweek is mostly luck, so never react to a single result. If status is PROJECTIONS_RUN_HIGH, treat small projected gains (especially those that need a hit) with extra scepticism; otherwise judge options on their merits. "
                 "If breaking news or injury intelligence reveals that any starter, squad member, or transfer target is injured, doubtful, or benched (e.g. risk level DOUBT_75/50/RULED_OUT or negative press conference report), you may issue a 'veto_player_ids' (list of their player IDs) to trigger a clean re-solve without them starting. "
+                "Describe a player's fitness exactly as his news record gives it: quote FPL's chance of playing, and call him "
+                "ruled out only when his risk level is RULED_OUT (a 75% doubt is a doubt, not out). "
                 "Provide your tactical rationale in EXACTLY two concise, impactful sentences balancing "
                 "expected points (xP), injury safety from latest news, defensive shielding vs differential upside, "
                 "and your competitive position. "
@@ -642,6 +657,9 @@ class AIDirector:
                 logger.warning(f"AI Director {veto_note}")
                 if not veto_player_ids:
                     veto_reason = None
+            if veto_player_ids:
+                veto_reason = "News veto: " + "; ".join(
+                    describe_news(intel_map[pid]) for pid in veto_player_ids) + "."
 
         chosen = candidates[chosen_idx].model_copy(deep=True)
 

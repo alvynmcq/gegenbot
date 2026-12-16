@@ -263,3 +263,17 @@ def test_all_vetoes_rejected_clears_the_reason():
 def test_vetoes_pass_through_when_no_news_was_gathered():
     decision, _ = _decide(_squad(), {"veto_player_ids": [HAALAND], "veto_reason": "late test"})
     assert decision.veto_player_ids == [HAALAND] and decision.rejected_veto_ids == []
+
+
+def test_veto_reason_states_fpls_figure_not_the_llms_wording():
+    """GW16 dry run: the Director called Van Hecke 'ruled out' while FPL had him at 75%."""
+    wirtz = PlayerNewsIntel(player_id=WIRTZ, web_name="Wirtz", team_name="T", status="d",
+                            chance_of_playing_next_round=75, risk_level="DOUBT_75",
+                            official_fpl_news="Illness - 75% chance of playing")
+    decision, prompt = _decide(_squad(), {"veto_player_ids": [WIRTZ],
+                                          "veto_reason": "Wirtz is ruled out in breaking news"},
+                               news_intel={WIRTZ: wirtz})
+    assert decision.veto_player_ids == [WIRTZ]
+    assert decision.veto_reason == (
+        "News veto: Wirtz: FPL 75% to play (Illness - 75% chance of playing), news DOUBT_75.")
+    assert "a 75% doubt is a doubt, not out" in prompt["instruction"]
