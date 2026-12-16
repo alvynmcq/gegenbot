@@ -85,3 +85,47 @@ def test_live_execution_rechecks_chip_even_for_a_saved_plan(tmp_path):
     assert result["status"] == "execution_failed"
     client.post_transfers.assert_not_called()
     client.post_lineup.assert_not_called()
+
+
+# FPL's 2026-27 chip windows: one set per half of the season, both wildcards named "wildcard".
+WINDOWS_2026 = [
+    {"name": "wildcard", "start_event": 2, "stop_event": 19},
+    {"name": "wildcard", "start_event": 20, "stop_event": 38},
+    {"name": "freehit", "start_event": 2, "stop_event": 19},
+    {"name": "bboost", "start_event": 1, "stop_event": 19},
+    {"name": "3xc", "start_event": 1, "stop_event": 19},
+    {"name": "freehit", "start_event": 20, "stop_event": 38},
+    {"name": "bboost", "start_event": 20, "stop_event": 38},
+    {"name": "3xc", "start_event": 20, "stop_event": 38},
+]
+FIRST_HALF_PLAYED = [{"name": "3xc", "event": 5}, {"name": "freehit", "event": 6},
+                     {"name": "wildcard", "event": 8}, {"name": "bboost", "event": 9}]
+
+
+def test_chips_remaining_counts_each_half_of_the_season_separately():
+    """GW16 2026-27: the log said ['wildcard2'] remained after every first-half chip was played;
+    FPL calls both wildcards "wildcard", so a hard-coded "wildcard2" never looked played."""
+    from src.main import _build_chip_season_plan
+    plan = _build_chip_season_plan({"chips": FIRST_HALF_PLAYED}, [], 16, chip_windows=WINDOWS_2026)
+    assert plan["chips_remaining"] == ["3xc (GW20-38)", "bboost (GW20-38)",
+                                       "freehit (GW20-38)", "wildcard (GW20-38)"]
+    assert set(plan["chip_guidance"]) == {"Wildcard", "Free Hit", "Bench Boost", "Triple Captain"}
+
+
+def test_chips_remaining_lists_unplayed_first_half_chips_and_drops_closed_windows():
+    from src.main import _remaining_chips
+    played = [{"name": "wildcard", "event": 8}]
+    assert _remaining_chips(played, WINDOWS_2026, 16) == [
+        "3xc (GW1-19)", "bboost (GW1-19)", "freehit (GW2-19)",
+        "3xc (GW20-38)", "bboost (GW20-38)", "freehit (GW20-38)", "wildcard (GW20-38)"]
+    # After GW19 the unplayed first-half chips have expired.
+    assert _remaining_chips(played, WINDOWS_2026, 20) == [
+        "3xc (GW20-38)", "bboost (GW20-38)", "freehit (GW20-38)", "wildcard (GW20-38)"]
+    # A second-half wildcard played in GW25 does not use up anything in the first half.
+    assert "wildcard (GW20-38)" not in _remaining_chips([{"name": "wildcard", "event": 25}], WINDOWS_2026, 26)
+
+
+def test_chips_remaining_without_fpl_windows_falls_back_to_names_never_played():
+    from src.main import _remaining_chips
+    assert _remaining_chips(FIRST_HALF_PLAYED, None, 16) == []
+    assert _remaining_chips([{"name": "3xc", "event": 5}], [], 16) == ["bboost", "freehit", "wildcard"]

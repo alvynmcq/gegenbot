@@ -25,7 +25,7 @@ from src.api.client import FPLClient
 from src.state import atomic_write_json
 from src.replay import REVIEW_SOURCES, capture_snapshot, read_next_gw_source, refresh_report
 from src.execution import build_plan, execute_plan, execution_path, planning_snapshot
-from src.chips import available_chips
+from src.chips import CHIP_NAMES, available_chips
 from src.data_fetcher import (
     FPLCoreInsightsFetcher, VaastavDataFetcher, forecast_season,
 )
@@ -188,19 +188,44 @@ def _build_competitive_context(
     }
 
 
+def _remaining_chips(
+    chips_played: List[Dict[str, Any]],
+    chip_windows: Optional[List[Dict[str, Any]]],
+    current_gw: int,
+) -> List[str]:
+    """Chips not yet played whose window has not closed, as "wildcard (GW20-38)".
+
+    FPL gives each half of the season its own set of chips and names both wildcards
+    "wildcard", so a chip counts as played only if it was played inside its window.
+    Without FPL's windows, falls back to chip names never played.
+    """
+    if not chip_windows:
+        return sorted(CHIP_NAMES - {c.get("name") for c in chips_played})
+    remaining = []
+    for window in sorted(chip_windows, key=lambda w: (w.get("start_event", 1), w.get("name", ""))):
+        name, start, stop = window.get("name"), window.get("start_event", 1), window.get("stop_event", 38)
+        if name not in CHIP_NAMES or stop < current_gw:
+            continue
+        if not any(c.get("name") == name and start <= (c.get("event") or 0) <= stop for c in chips_played):
+            remaining.append(f"{name} (GW{start}-{stop})")
+    return remaining
+
+
 def _build_chip_season_plan(
     entry_history: Dict[str, Any],
     events: List[Dict[str, Any]],
     current_gw: int,
+    chip_windows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Build a season-long chip plan from available chips and upcoming DGW/BGW events.
-    Returned as a dict injected into the director prompt.
+    Returned as a dict injected into the director prompt. ``chip_windows`` is FPL's
+    bootstrap ``chips`` list (each chip's start and stop gameweek).
     """
     chips_raw = entry_history.get("chips", [])
     used_chip_names = {c.get("name") for c in chips_raw}
-    all_chips = {"wildcard", "wildcard2", "bboost", "3xc", "freehit"}
-    chips_remaining = list(all_chips - used_chip_names)
+    chips_remaining = _remaining_chips(chips_raw, chip_windows, current_gw)
+    remaining_names = {label.split(" ")[0] for label in chips_remaining}
 
     # Detect DGW/BGW from events (events with more/fewer fixtures than usual)
     upcoming_dgw: List[int] = []
@@ -219,20 +244,20 @@ def _build_chip_season_plan(
 
     # Build plain-English guidance for each chip still available
     recommendations: Dict[str, str] = {}
-    if "wildcard" in chips_remaining or "wildcard2" in chips_remaining:
+    if "wildcard" in remaining_names:
         recommendations["Wildcard"] = (
             "Best played before a DGW to maximise double-fixture players. "
             "Can also rescue a badly-structured squad mid-season."
         )
-    if "freehit" in chips_remaining:
+    if "freehit" in remaining_names:
         recommendations["Free Hit"] = (
             "Optimal for a BGW with many blanking key assets — temp full squad rebuild, reverts next GW."
         )
-    if "bboost" in chips_remaining:
+    if "bboost" in remaining_names:
         recommendations["Bench Boost"] = (
             "Save for a high-fixture DGW where your bench has strong double-gameweek coverage."
         )
-    if "3xc" in chips_remaining:
+    if "3xc" in remaining_names:
         recommendations["Triple Captain"] = (
             "Best in a DGW where a top premium asset plays twice — typically a striker vs weak opposition."
         )
@@ -719,6 +744,7 @@ def run_pipeline(
                     entry_history_data,
                     events=events,
                     current_gw=gw_id,
+                    chip_windows=bootstrap.get("chips"),
                 )
                 logger.info(
                     f"Competitive context: Rank #{competitive_context.get('overall_rank', 'N/A')} | "
